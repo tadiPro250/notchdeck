@@ -84,6 +84,15 @@ enum LogicTests {
               [[UInt8](repeating: 0xFF, count: 12), [UInt8](repeating: 0, count: 12), refused]
                   .allSatisfy { ExternalDisplays.brightness(in: $0) == nil })
 
+        // Files dropped on the tray.
+        let board = NSPasteboard.withUniqueName()
+        board.writeObjects([URL(fileURLWithPath: "/tmp/a b.txt") as NSURL, URL(fileURLWithPath: "/tmp/c.png") as NSURL])
+        check("tray: both dropped files are read", DropCatcher.files(on: board).map(\.lastPathComponent) == ["a b.txt", "c.png"])
+        board.clearContents()
+        board.writeObjects([NSURL(string: "https://example.com")!])
+        check("tray: a dropped web link isn't a file", DropCatcher.files(on: board).isEmpty)
+        board.releaseGlobally()
+
         // The dog, after its screen shrank under it.
         let stretch = DesktopCat.stretch(of: 0...1400, around: 3000, reach: 140)
         check("dog: off the edge of a smaller screen it stays in range", stretch == 1260...1400)
