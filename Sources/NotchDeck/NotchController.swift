@@ -383,6 +383,7 @@ final class NotchController {
     private var dragChangeCount = 0
     private var externalDrag = false
     private let dropCatcher = DropCatcher()
+    private var dropCleanup: DispatchWorkItem?
     private var pressBeganInside = false
     private var stickyUntil = Date.distantPast
     private var expandedWatch: Timer?
@@ -461,6 +462,8 @@ final class NotchController {
             self.services.tray.add(files)
             self.model.tab = .tray
             self.engaged = true
+            // Buttons work again at once. (Not from inside the drop, which its window is still handling.)
+            DispatchQueue.main.async { self.stopCatchingDrops() }
         }
 
         wireState()
@@ -717,6 +720,8 @@ final class NotchController {
     /// should open as a drop target.
     private func startDragPolling() {
         dragPoll?.invalidate()
+        // The last drag's; this one tidies up after itself.
+        dropCleanup?.cancel()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             if NSEvent.pressedMouseButtons & 1 == 0 {
@@ -724,10 +729,9 @@ final class NotchController {
                 self.dragPoll = nil
                 self.externalDrag = false
                 // The drop itself arrives a moment after the button is let go.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    guard let self, !self.externalDrag else { return }
-                    self.stopCatchingDrops()
-                }
+                let cleanup = DispatchWorkItem { [weak self] in self?.stopCatchingDrops() }
+                self.dropCleanup = cleanup
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: cleanup)
                 return
             }
             if !self.externalDrag, NSPasteboard(name: .drag).changeCount != self.dragChangeCount {
@@ -791,6 +795,8 @@ final class NotchController {
         // A nudge waits behind an open panel, which still has to close when the pointer leaves.
         if model.ringing != nil || (model.nudge != nil && !model.isExpanded) { return }
         if model.isExpanded {
+            // Dragged onto a notch that was open already.
+            if externalDrag, !dropCatcher.isActive, model.screenRect.contains(point) { catchDrops() }
             // Lingering in the panel counts as using it.
             if !engaged, model.screenRect.contains(point), Date().timeIntervalSince(openedAt) > 0.7 { engaged = true }
             if collapseZone.contains(point) || atTopEdge(point) || isEditingText || menuTracking {

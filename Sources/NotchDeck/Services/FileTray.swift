@@ -47,11 +47,19 @@ final class FileTray: ObservableObject {
         let copy = persists && AppSettings.shared.copyDroppedFiles
         guard copy else { return append(urls) }
         // Off the main thread: copying a film from another disk takes a while.
+        let clears = clears
         Self.copyQueue.async { [weak self] in
             let stored = urls.map { Self.copyIntoStorage($0) ?? $0 }
-            DispatchQueue.main.async { self?.append(stored) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Cleared while they were being copied: they go too.
+                if self.clears == clears { self.append(stored) } else { stored.forEach(Self.deleteIfStored) }
+            }
         }
     }
+
+    /// How often the tray has been cleared.
+    private var clears = 0
 
     private static let copyQueue = DispatchQueue(label: "notchdeck.tray.copy", qos: .userInitiated)
 
@@ -67,6 +75,7 @@ final class FileTray: ObservableObject {
     }
 
     func clear() {
+        clears += 1
         items.forEach(Self.deleteIfStored)
         items.removeAll()
         save()
