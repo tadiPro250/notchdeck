@@ -669,6 +669,8 @@ private struct NewTaskField: View {
     }
 
     private func add() {
+        // Return on an empty field keeps the deadline already chosen for the task to come.
+        guard !title.value.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         tasks.add(title.value, due: sheet.newTaskDue ?? minutes.value.map { Date().addingTimeInterval(Double($0) * 60) })
         title.value = ""
         sheet.newTaskDue = nil

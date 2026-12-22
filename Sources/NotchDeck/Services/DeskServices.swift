@@ -34,6 +34,13 @@ final class NotesStore: ObservableObject {
 
     var wordCount: Int { text.split { $0.isWhitespace || $0.isNewline }.count }
 
+    /// Writes whatever is still waiting to be saved. Called when the app quits.
+    func saveNow() {
+        guard persists, let saveWork, !saveWork.isCancelled else { return }
+        saveWork.cancel()
+        try? text.write(to: file, atomically: true, encoding: .utf8)
+    }
+
     private func scheduleSave() {
         guard persists else { return }
         saveWork?.cancel()

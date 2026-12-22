@@ -161,6 +161,14 @@ private struct TodoPane: View {
 
 private struct ReminderRow: View {
     let item: ReminderItem
+
+    private func dueText(_ due: Date) -> String {
+        let today = Calendar.current.isDateInToday(due)
+        // Due on a day, with no time: midnight would be made up.
+        guard item.hasTime else { return today ? "Today" : due.formatted(date: .abbreviated, time: .omitted) }
+        return due.formatted(date: today ? .omitted : .abbreviated, time: .shortened)
+    }
+
     let reminders: RemindersService
     @StateObject private var done = ViewState<Bool>(false)
     @Environment(\.look) private var look
@@ -182,7 +190,7 @@ private struct ReminderRow: View {
                     .strikethrough(done.value)
                     .lineLimit(1)
                 if let due = item.due {
-                    Text(due.formatted(date: Calendar.current.isDateInToday(due) ? .omitted : .abbreviated, time: .shortened))
+                    Text(dueText(due))
                         .font(.system(size: 9.5))
                         .foregroundStyle(item.isOverdue ? .red : look.theme.secondaryText)
                 }

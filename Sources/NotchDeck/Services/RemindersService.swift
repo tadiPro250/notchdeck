@@ -9,8 +9,15 @@ struct ReminderItem: Identifiable, Equatable {
     let listName: String
     let color: Color
     let priority: Int
+    /// False for a reminder due on a day, with no time: it's due all that day.
+    var hasTime = true
 
-    var isOverdue: Bool { (due ?? .distantFuture) < Date() }
+    var isOverdue: Bool { isOverdue(at: Date()) }
+
+    func isOverdue(at now: Date) -> Bool {
+        guard let due else { return false }
+        return hasTime ? due < now : due < Calendar.current.startOfDay(for: now)
+    }
 }
 
 /// Apple Reminders: the open to-dos, checking them off, adding new ones, and an alert in the
@@ -84,13 +91,22 @@ final class RemindersService: ObservableObject {
 
     private func updateAccess() {
         switch EKEventStore.authorizationStatus(for: .reminder) {
-        case .fullAccess: access = .granted
-        case .notDetermined: access = .unknown
-        default: access = .denied
+        case .fullAccess: set(.granted)
+        case .notDetermined: set(.unknown)
+        default: set(.denied)
         }
     }
 
+    private func set(_ next: Access) {
+        guard next != access else { return }
+        access = next
+        // A store made before access was given stays empty until it's reset.
+        if next == .granted { store.reset() }
+    }
+
     func reload() {
+        // Access can also be given in System Settings or the welcome window.
+        if access != .granted { updateAccess() }
         guard access == .granted else { return }
         let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
         store.fetchReminders(matching: predicate) { [weak self] reminders in
@@ -99,20 +115,22 @@ final class RemindersService: ObservableObject {
                 return (ReminderItem(id: reminder.calendarItemIdentifier, title: reminder.title ?? "Untitled",
                                      due: due, listName: reminder.calendar?.title ?? "",
                                      color: Color(nsColor: reminder.calendar?.color ?? .systemOrange),
-                                     priority: reminder.priority), reminder)
+                                     priority: reminder.priority,
+                                     hasTime: reminder.dueDateComponents?.hour != nil), reminder)
             }
             .sorted { ($0.0.due ?? .distantFuture, $0.0.title) < ($1.0.due ?? .distantFuture, $1.0.title) }
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.items = list.map(\.0)
+                let items = list.map(\.0)
+                if items != self.items { self.items = items }
                 self.byID = Dictionary(list.map { ($0.0.id, $0.1) }, uniquingKeysWith: { a, _ in a })
                 let now = Date()
-                for item in self.items where !self.alerted.contains(item.id) {
-                    // Due now (within the last 2 minutes) and has a time, not just a day.
-                    if let due = item.due, due <= now, now.timeIntervalSince(due) < 120 {
-                        self.alerted.insert(item.id)
-                        self.onDue?(item)
-                    }
+                for item in items where item.hasTime {
+                    // Due now (within the last 2 minutes) and has a time, not just a day. Told once
+                    // per due time: a repeating reminder keeps its identifier and moves its date.
+                    guard let due = item.due, due <= now, now.timeIntervalSince(due) < 120,
+                          self.alerted.insert("\(item.id)|\(due.timeIntervalSince1970)").inserted else { continue }
+                    self.onDue?(item)
                 }
             }
         }

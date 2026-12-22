@@ -174,18 +174,22 @@ struct NextEventGlance: View {
 
 enum EventTime {
     static func describe(_ event: CalendarEvent) -> String {
-        if event.isAllDay { return Calendar.current.isDateInToday(event.start) ? "All day" : "Tomorrow, all day" }
+        let calendar = Calendar.current
+        // Something that began before today (a trip, a night shift) is on now, not tomorrow.
+        let tomorrow = calendar.isDateInTomorrow(event.start)
+        if event.isAllDay { return tomorrow ? "Tomorrow, all day" : "All day" }
         let time = event.start.formatted(date: .omitted, time: .shortened) + " – "
             + event.end.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDateInToday(event.start) ? time : "Tomorrow, " + time
+        return tomorrow ? "Tomorrow, " + time : time
     }
 
     static func short(_ event: CalendarEvent) -> String {
+        let tomorrow = Calendar.current.isDateInTomorrow(event.start)
+        if event.isAllDay { return tomorrow ? "tomorrow" : "all day" }
         if event.isNow { return "now" }
-        if event.isAllDay { return "all day" }
         let minutes = Int(event.start.timeIntervalSinceNow / 60)
         if minutes < 60 { return "in \(max(minutes, 1))m" }
-        return event.start.formatted(date: .omitted, time: .shortened)
+        return (tomorrow ? "tomorrow " : "") + event.start.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -310,7 +314,8 @@ struct Scrubber: View {
                         dragFraction.value = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
                     }
                     .onEnded { _ in
-                        if let f = dragFraction.value { onSeek(f * duration) }
+                        // No length (a live stream): nowhere to seek to.
+                        if let f = dragFraction.value, duration > 0 { onSeek(f * duration) }
                         dragFraction.value = nil
                     })
             }
@@ -327,7 +332,8 @@ struct Scrubber: View {
     }
 
     static func clock(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded(.down))
+        let total = seconds.isFinite ? Int(max(seconds, 0).rounded(.down)) : 0
+        if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

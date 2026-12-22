@@ -91,7 +91,12 @@ enum ImageLibrary {
         return url
     }()
 
-    private static let cache = NSCache<NSString, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        // Decoded photos are 5 MB or so each, and a slideshow goes through all of them.
+        cache.totalCostLimit = 120 * 1024 * 1024
+        return cache
+    }()
 
     /// Copies the files in and returns their new paths.
     static func importImages(_ urls: [URL]) -> [String] {
@@ -124,7 +129,7 @@ enum ImageLibrary {
                                         kCGImageSourceThumbnailMaxPixelSize: maxPixel]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        cache.setObject(image, forKey: key)
+        cache.setObject(image, forKey: key, cost: cg.width * cg.height * 4)
         return image
     }
 }

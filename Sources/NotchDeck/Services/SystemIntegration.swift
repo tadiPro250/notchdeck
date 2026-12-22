@@ -107,7 +107,17 @@ final class UpdateChecker: ObservableObject {
         Task { [weak self] in
             struct Release: Decodable { let tag_name: String; let html_url: String }
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let (data, response) = try await URLSession.shared.data(from: url)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else {
+                    let message = switch status {
+                    case 404: "No releases found for \(repo)"
+                    case 403, 429: "GitHub is limiting requests; try again later"
+                    default: "GitHub answered with an error (\(status))"
+                    }
+                    await MainActor.run { self?.state = .failed(message) }
+                    return
+                }
                 let release = try JSONDecoder().decode(Release.self, from: data)
                 let latest = release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
                 await MainActor.run {

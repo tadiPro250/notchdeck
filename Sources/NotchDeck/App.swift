@@ -31,6 +31,11 @@ enum Main {
             HoverIntent.selfTest()
             exit(SelfTest.status)
         }
+        if CommandLine.arguments.contains("--test-logic") {
+            ClockCenter.selfTest()
+            LogicTests.run()
+            exit(SelfTest.status)
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--render-previews") {
             let dir = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "previews"
             Previews.render(to: URL(fileURLWithPath: dir))
@@ -95,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         statusItem = item
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        hub?.services.notes.saveNow()
     }
 
     @objc private func previewLockScreen() { hub?.previewLockScreen(seconds: 12) }

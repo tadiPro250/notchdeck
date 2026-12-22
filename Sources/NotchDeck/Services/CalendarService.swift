@@ -137,30 +137,46 @@ final class CalendarService: ObservableObject {
 
     private func updateAccess() {
         switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess: access = .granted
-        case .notDetermined: access = .unknown
-        default: access = .denied
+        case .fullAccess: set(.granted)
+        case .notDetermined: set(.unknown)
+        default: set(.denied)
         }
     }
 
+    private func set(_ next: Access) {
+        guard next != access else { return }
+        access = next
+        // A store made before access was given stays empty until it's reset.
+        if next == .granted { store.reset() }
+    }
+
+    /// Called off, or you said no: not something to be reminded of.
+    private static func isOff(_ event: EKEvent) -> Bool {
+        event.status == .canceled
+            || event.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } == true
+    }
+
     func reload() {
+        // Access can also be given in System Settings or the welcome window.
+        if access != .granted { updateAccess() }
         guard access == .granted else { return }
         let now = Date()
         let startOfToday = Calendar.current.startOfDay(for: now)
         guard let end = Calendar.current.date(byAdding: .day, value: 2, to: startOfToday),
               let weekEnd = Calendar.current.date(byAdding: .day, value: 7, to: startOfToday) else { return }
         let all = store.events(matching: store.predicateForEvents(withStart: startOfToday, end: weekEnd, calendars: nil))
-        week = (0..<7).compactMap { offset in
+            .filter { !Self.isOff($0) }
+        let days: [CalendarDay] = (0..<7).compactMap { offset in
             guard let day = Calendar.current.date(byAdding: .day, value: offset, to: startOfToday),
                   let next = Calendar.current.date(byAdding: .day, value: 1, to: day) else { return nil }
             let onDay = all.filter { $0.startDate < next && $0.endDate > day }.sorted { $0.startDate < $1.startDate }
             return CalendarDay(date: day, count: onDay.count,
                                colors: onDay.prefix(3).map { Color(nsColor: $0.calendar?.color ?? .systemBlue) })
         }
-        events = all
-            .filter { $0.startDate < end && $0.endDate > now }
-            .sorted { ($0.isAllDay ? 0 : 1, $0.startDate) < ($1.isAllDay ? 0 : 1, $1.startDate) }
-            .prefix(12)
+        if days != week { week = days }
+        let coming = all.filter { $0.startDate < end && $0.endDate > now }.sorted { $0.startDate < $1.startDate }
+        // Counted apart, so a pile of birthdays and holidays can't push the meetings off the list.
+        let next: [CalendarEvent] = (coming.filter(\.isAllDay).prefix(8) + coming.filter { !$0.isAllDay }.prefix(16))
             .map { event in
                 CalendarEvent(id: event.calendarItemIdentifier + "\(event.startDate.timeIntervalSince1970)",
                               title: event.title ?? "Untitled", start: event.startDate, end: event.endDate,
@@ -170,6 +186,7 @@ final class CalendarService: ObservableObject {
                               joinURL: CalendarEvent.meetingLink(in: [event.url?.absoluteString, event.location, event.notes]),
                               eventIdentifier: event.eventIdentifier)
             }
+        if next != events { events = next }
         for event in events where !event.isAllDay && !notified.contains(event.id) {
             let lead = event.start.timeIntervalSince(now)
             if lead > 0, lead <= 5 * 60 {

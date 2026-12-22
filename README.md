@@ -116,6 +116,9 @@ open /Applications/NotchDeck.app --args --onboarding      # show the welcome win
 open /Applications/NotchDeck.app --args --test-ring       # ring a sample alarm for 5 s
 ```
 
+Self-tests, which exit non-zero when a case fails: `--test-logic` (alarms, reminders, calendar, lyrics,
+countdowns), `--test-dog`, `--test-hover` and `--test-media`.
+
 `--render-previews` uses SwiftUI's `ImageRenderer`, which can't draw native controls (text editors,
 the camera, menus, the drop target) or scroll views; the real app has neither problem.
 
