@@ -4,6 +4,10 @@ A mission control for the MacBook notch, in the spirit of Alcove, NotchNook, bor
 and Atoll. Hover (or click, or press ⌥Space) and the notch opens into a themed panel; move away and it
 folds back. Displays without a notch get a floating "island" or a virtual notch.
 
+![The open notch on its Home tab: album art, the current lyric, a scrubber and playback buttons, with the time, weather and next event beside them](docs/screenshots/notch-home.jpg)
+
+*The notch, open on Home.*
+
 ![The full-screen vinyl lock screen: a turntable spinning the album art, synced lyrics beside it, and the time in the corner, over the album's colours](docs/screenshots/lock-screen.jpg)
 
 *The lock screen while a song plays: the record is the album art, the lyrics follow the song, and the background is made from the cover's colours.*
@@ -38,6 +42,21 @@ Updates: NotchDeck checks this repository's releases (Settings → About).
 | **Controls** | Brightness for the built-in display **and external monitors (DDC)**, keyboard backlight, volume, sound output switcher, mic mute, Keep Awake, Dark Mode, Hide Desktop, Screenshot, Display Off, Sleep, Lock |
 | **System** | CPU, GPU, RAM, disk, **the apps using the CPU right now** (click to bring one forward), network up/down, battery health, cycles and capacity, and the batteries of AirPods, mice and keyboards |
 
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/notch-tasks.jpg" alt="The Tasks tab: an overdue task in red, what is up next, and what is finished today"><br><sub><b>Tasks</b></sub></td>
+<td width="50%"><img src="docs/screenshots/notch-calendar.jpg" alt="The Calendar tab: today, a week strip, and two events, one with a Join button"><br><sub><b>Calendar</b></sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/notch-focus.jpg" alt="The Clock tab: alarms, a focus timer at 14:30 and a stopwatch"><br><sub><b>Clock, with a Pomodoro running</b></sub></td>
+<td width="50%"><img src="docs/screenshots/notch-clipboard.jpg" alt="The Clipboard tab: recent copies as cards, one pinned, with search"><br><sub><b>Clipboard</b></sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/notch-controls.jpg" alt="The Controls tab: brightness, volume and quick-action buttons"><br><sub><b>Controls</b></sub></td>
+<td width="50%"><img src="docs/screenshots/notch-system.jpg" alt="The System tab: CPU, GPU, RAM, disk, network and battery"><br><sub><b>System</b></sub></td>
+</tr>
+</table>
+
 Each tab except Home can be switched off in Settings → Modules. Move between tabs with a two-finger
 swipe, ← → (when opened by the shortcut), or ⌘1–9. Esc closes.
 
@@ -69,6 +88,10 @@ count, so a closed lid never starves it. Care has consequences:
 The notch tells you once when it's hungry, lonely, getting heavy, sick, or back from the vet.
 
 ## Around the closed notch
+
+![The closed notch in six states: a song playing, the volume, AirPods connecting, an alarm ringing, a Pomodoro counting down, and a picked colour](docs/screenshots/notch-closed.png)
+
+*A song playing, the volume, AirPods connecting, an alarm, a Pomodoro, and a colour just picked.*
 
 In order of priority:
 
