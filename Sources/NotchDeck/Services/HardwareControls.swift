@@ -262,6 +262,13 @@ final class ExternalDisplays: ObservableObject {
         var reply = [UInt8](repeating: 0, count: 12)
         let result = reply.withUnsafeMutableBytes { read(service, 0x37, 0x51, $0.baseAddress!, 12) }
         guard result == kIOReturnSuccess else { return nil }
+        return Self.brightness(in: reply)
+    }
+
+    /// Monitors often answer with noise. Only a real "brightness is…" reply counts, since its
+    /// maximum decides what's sent back: [6E, 88, 02, no error, 10, type, max, max, now, now, sum].
+    static func brightness(in reply: [UInt8]) -> (level: Double, maximum: Double)? {
+        guard reply.count >= 10, reply[2] == 0x02, reply[3] == 0, reply[4] == 0x10 else { return nil }
         let maximum = Double(UInt16(reply[6]) << 8 | UInt16(reply[7]))
         let current = Double(UInt16(reply[8]) << 8 | UInt16(reply[9]))
         return maximum > 0 ? (min(current / maximum, 1), maximum) : nil
