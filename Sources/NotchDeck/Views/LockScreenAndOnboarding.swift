@@ -5,6 +5,7 @@ import SwiftUI
 /// First launch: what NotchDeck does, and the permissions behind each feature.
 final class OnboardingWindowController {
     private var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
 
     func show(settings: AppSettings, onOpenSettings: @escaping () -> Void) {
         let view = OnboardingView(settings: settings, close: { [weak self] in
@@ -24,6 +25,15 @@ final class OnboardingWindowController {
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
+        // It checks the permissions every two seconds: let go of it once it's closed.
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                                               queue: .main) { [weak self] note in
+            (note.object as? NSWindow)?.contentView = nil
+            guard let self, self.window === note.object as? NSWindow else { return }
+            self.window = nil
+            if let observer = self.closeObserver { NotificationCenter.default.removeObserver(observer) }
+            self.closeObserver = nil
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -45,6 +55,9 @@ struct OnboardingView: View {
         let request: () -> Void
     }
 
+    /// Kept, so the prompt's answer still has a store to come back to.
+    private static let events = EKEventStore()
+
     private var permissions: [Permission] {
         func open(_ anchor: String) {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!)
@@ -56,15 +69,28 @@ struct OnboardingView: View {
             Permission(id: "cal", symbol: "calendar", tint: .red, title: "Calendars",
                        detail: "Your events, meeting countdowns and reminders before they start.",
                        granted: { EKEventStore.authorizationStatus(for: .event) == .fullAccess },
-                       request: { EKEventStore().requestFullAccessToEvents { _, _ in } }),
+                       request: {
+                           // macOS asks once. After a "no" only System Settings can change it.
+                           if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+                               Self.events.requestFullAccessToEvents { _, _ in }
+                           } else { open("Privacy_Calendars") }
+                       }),
             Permission(id: "rem", symbol: "checklist", tint: .orange, title: "Reminders",
                        detail: "The To-do list in Desk, and alerts when a reminder is due.",
                        granted: { EKEventStore.authorizationStatus(for: .reminder) == .fullAccess },
-                       request: { EKEventStore().requestFullAccessToReminders { _, _ in } }),
+                       request: {
+                           if EKEventStore.authorizationStatus(for: .reminder) == .notDetermined {
+                               Self.events.requestFullAccessToReminders { _, _ in }
+                           } else { open("Privacy_Reminders") }
+                       }),
             Permission(id: "cam", symbol: "camera.fill", tint: .green, title: "Camera",
                        detail: "The Mirror tab. The camera only runs while that tab is open.",
                        granted: { AVCaptureDevice.authorizationStatus(for: .video) == .authorized },
-                       request: { AVCaptureDevice.requestAccess(for: .video) { _ in } }),
+                       request: {
+                           if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+                               AVCaptureDevice.requestAccess(for: .video) { _ in }
+                           } else { open("Privacy_Camera") }
+                       }),
             Permission(id: "fda", symbol: "moon.fill", tint: .indigo, title: "Full Disk Access (optional)",
                        detail: "Lets NotchDeck see which Focus mode is on, for the Focus live activity.",
                        granted: { FileManager.default.isReadableFile(atPath: NSHomeDirectory() + "/Library/DoNotDisturb/DB/Assertions.json") },

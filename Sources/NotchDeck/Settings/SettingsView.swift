@@ -252,7 +252,10 @@ private struct GeneralPane: View {
             Divider()
             Row(title: "Keyboard shortcut", detail: "Opens and closes the notch from anywhere. While open: ← → switch tabs, ⌘1–9 jump, Esc closes.") {
                 Picker("", selection: $settings.hotKey) {
-                    ForEach(HotKeyChoice.allCases) { Text($0.title).tag($0) }
+                    // Not the colour picker's: two features can't share one shortcut.
+                    ForEach(HotKeyChoice.allCases.filter { $0 == .off || $0 == settings.hotKey || $0 != settings.colorHotKey }) {
+                        Text($0.title).tag($0)
+                    }
                 }
                 .labelsHidden().frame(width: 130)
             }
@@ -804,7 +807,9 @@ private struct DeskPane: View {
         Card(title: "Colour picker (Desk → Colours)") {
             Row(title: "Shortcut", detail: "Shows the loupe from anywhere. Click to take a colour, Esc to cancel.") {
                 Picker("", selection: $settings.colorHotKey) {
-                    ForEach([HotKeyChoice.controlOptionC, .controlOptionP, .off]) { Text($0.title).tag($0) }
+                    ForEach([HotKeyChoice.controlOptionC, .controlOptionP, .off].filter {
+                        $0 == .off || $0 == settings.colorHotKey || $0 != settings.hotKey
+                    }) { Text($0.title).tag($0) }
                 }
                 .labelsHidden().frame(width: 110)
             }

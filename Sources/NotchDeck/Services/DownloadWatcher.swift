@@ -22,6 +22,10 @@ final class DownloadWatcher: ObservableObject {
     private var poll: Timer?
     private var progressToken: Any?
     private var published: [String: Progress] = [:]
+    private var scannedAt = Date.distantPast
+    /// A partial file nobody has written to for this long is a leftover (the browser quit, the
+    /// download failed), not a download.
+    private static let abandonedAfter: TimeInterval = 5 * 60
     private let partialExtensions: Set<String> = ["crdownload", "download", "part", "partial"]
 
     init(live: Bool = true) {
@@ -59,29 +63,34 @@ final class DownloadWatcher: ObservableObject {
         let partials = names.filter { partialExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
         let previous = Dictionary(active.map { ($0.partialPath, $0) }, uniquingKeysWith: { a, _ in a })
         var next: [Download] = []
+        let now = Date()
+        let elapsed = max(now.timeIntervalSince(scannedAt), 0.2)
+        scannedAt = now
         for name in partials {
             let path = folder.appendingPathComponent(name).path
-            let bytes = Self.size(of: path)
+            let (bytes, written) = Self.measure(path)
+            guard now.timeIntervalSince(written) < Self.abandonedAfter else { continue }
             var download = previous[path] ?? Download(partialPath: path, name: Self.finalName(name), bytes: bytes)
             if let old = previous[path] {
-                download.bytesPerSecond = max(Double(bytes - old.bytes), 0)
+                download.bytesPerSecond = max(Double(bytes - old.bytes), 0) / elapsed
             }
             download.bytes = bytes
             download.fraction = fraction(for: path, name: name)
             next.append(download)
         }
         // Anything that was partial and is gone: finished (if the final file exists) or cancelled.
-        for old in active where !next.contains(where: { $0.partialPath == old.partialPath }) {
+        for old in active where !names.contains((old.partialPath as NSString).lastPathComponent) {
             let final = folder.appendingPathComponent(old.name)
             if FileManager.default.fileExists(atPath: final.path) { onFinished?(final) }
         }
         if next != active { active = next }
 
-        if next.isEmpty {
+        // Every second while something downloads; now and then while only leftovers are there, in
+        // case one is resumed (writing to a file doesn't wake the folder watcher).
+        let interval: TimeInterval? = !next.isEmpty ? 1 : (partials.isEmpty ? nil : 15)
+        if poll?.timeInterval != interval {
             poll?.invalidate()
-            poll = nil
-        } else if poll == nil {
-            poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.scan() }
+            poll = interval.map { Timer.scheduledTimer(withTimeInterval: $0, repeats: true) { [weak self] _ in self?.scan() } }
         }
     }
 
@@ -107,18 +116,24 @@ final class DownloadWatcher: ObservableObject {
         return name
     }
 
-    private static func size(of path: String) -> Int64 {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return 0 }
-        if !isDirectory.boolValue {
-            return (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+    /// Bytes on disk and when they were last added to. Safari's .download is a folder, whose own
+    /// date doesn't move while the file inside it grows.
+    private static func measure(_ path: String) -> (bytes: Int64, written: Date) {
+        let files = FileManager.default
+        func read(_ path: String) -> (Int64, Date, Bool) {
+            let attributes = try? files.attributesOfItem(atPath: path)
+            return (attributes?[.size] as? Int64 ?? 0, attributes?[.modificationDate] as? Date ?? .distantPast,
+                    attributes?[.type] as? FileAttributeType == .typeDirectory)
         }
-        let enumerator = FileManager.default.enumerator(atPath: path)
-        var total: Int64 = 0
-        while let item = enumerator?.nextObject() as? String {
-            total += (try? FileManager.default.attributesOfItem(atPath: path + "/" + item)[.size] as? Int64) ?? 0
+        let (bytes, written, isFolder) = read(path)
+        guard isFolder else { return (bytes, written) }
+        var total: Int64 = 0, latest = written
+        for item in files.enumerator(atPath: path)?.allObjects as? [String] ?? [] {
+            let (size, date, _) = read(path + "/" + item)
+            total += size
+            latest = max(latest, date)
         }
-        return total
+        return (total, latest)
     }
 
     static func sizeText(_ bytes: Int64) -> String {

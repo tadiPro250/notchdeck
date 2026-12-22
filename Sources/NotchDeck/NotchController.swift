@@ -110,19 +110,30 @@ final class NotchHub {
         case .all:
             screens = NSScreen.screens
         }
-        controllers.forEach { $0.close() }
+        // macOS announces every display change several times over, the Dock hiding included. A
+        // notch whose screen hasn't changed stays as it is, open panel and all.
+        var kept = controllers
         controllers = screens.map { screen in
             let island = screen.safeAreaInsets.top == 0 && settings.islandOnPlainDisplays
-            let controller = NotchController(geometry: .of(screen, island: island), services: services)
+            let geometry = NotchGeometry.of(screen, island: island)
+            if let index = kept.firstIndex(where: { $0.model.geometry == geometry }) {
+                let same = kept.remove(at: index)
+                same.place()
+                return same
+            }
+            let controller = NotchController(geometry: geometry, services: services)
             controller.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
             return controller
         }
+        kept.forEach { $0.close() }
+        updateCountdown()
     }
 
     /// The notch on the screen under the mouse, else the first.
     var focusedController: NotchController? {
         let mouse = NSEvent.mouseLocation
-        return controllers.first { $0.model.geometry.screenFrame.contains(mouse) } ?? controllers.first
+        // (A pointer pushed against the top edge is at maxY, which `contains` leaves out.)
+        return controllers.first { NSMouseInRect(mouse, $0.model.geometry.screenFrame, false) } ?? controllers.first
     }
 
     func expand(tab: NotchTab? = nil, sticky: Bool = false, keyboard: Bool = false) {
@@ -137,7 +148,7 @@ final class NotchHub {
 
     func previewLockScreen(seconds: Double) {
         lockScreen.show(onDesktop: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.lockScreen.hide() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.lockScreen.endPreview() }
     }
 
     func flashHUD(_ state: HUDState) { controllers.forEach { $0.model.flashHUD(state) } }
@@ -274,6 +285,10 @@ final class NotchHub {
         settings.$clipboardPersist.dropFirst().removeDuplicates()
             .sink { _ in DispatchQueue.main.async { s.clipboard.settingsChanged() } }
             .store(in: &bag)
+        settings.$clipboardLimit.dropFirst().removeDuplicates()
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { _ in s.clipboard.settingsChanged() }
+            .store(in: &bag)
 
         // A meeting within ten minutes counts down in the closed notch.
         countdownTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.updateCountdown() }
@@ -303,7 +318,7 @@ final class NotchHub {
         case .volumeUp, .volumeDown, .mute:
             guard volume.canSetVolume else { return false }
             switch key {
-            case .volumeUp: volume.set(stepped(volume.isMuted ? 0 : volume.level, by: 1))
+            case .volumeUp: volume.set(stepped(volume.level, by: 1))
             case .volumeDown: volume.set(stepped(volume.level, by: -1))
             default: volume.setMuted(!volume.isMuted)
             }
@@ -324,6 +339,7 @@ final class NotchHub {
         case .keyboardUp, .keyboardDown, .keyboardToggle:
             let keyboard = services.keyboard
             guard keyboard.isAvailable else { return false }
+            keyboard.refreshIfStale()
             switch key {
             case .keyboardUp: keyboard.set(stepped(keyboard.level, by: 1))
             case .keyboardDown: keyboard.set(stepped(keyboard.level, by: -1))
@@ -467,6 +483,8 @@ final class NotchController {
         menuObservers = []
         expandedWatch?.invalidate()
         dragPoll?.invalidate()
+        stopDwell()
+        cancelPending()
         panel.orderOut(nil)
     }
 
@@ -571,7 +589,7 @@ final class NotchController {
         collapseWork = nil
     }
 
-    private func place() {
+    func place() {
         let screen = model.geometry.screenFrame
         let size = Self.windowSize
         panel.setFrame(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height,
@@ -652,6 +670,8 @@ final class NotchController {
             || model.tab == .desk {
             return false
         }
+        // The glide after the fingers lift isn't another swipe: one flick moves one tab.
+        if !event.momentumPhase.isEmpty { return abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) }
         if event.phase == .began { swipeAccumulator = 0; swipeLocked = false }
         guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return false }
         if !swipeLocked {
@@ -737,7 +757,8 @@ final class NotchController {
 
     private func mouseMoved() {
         let point = NSEvent.mouseLocation
-        if model.ringing != nil || model.nudge != nil { return }
+        // A nudge waits behind an open panel, which still has to close when the pointer leaves.
+        if model.ringing != nil || (model.nudge != nil && !model.isExpanded) { return }
         if model.isExpanded {
             // Lingering in the panel counts as using it.
             if !engaged, model.screenRect.contains(point), Date().timeIntervalSince(openedAt) > 0.7 { engaged = true }
@@ -973,5 +994,10 @@ final class LockScreenWidget {
 
     func hide() {
         window?.orderOut(nil)
+    }
+
+    /// The preview's time is up. If the Mac was locked meanwhile, the window is the real one now.
+    func endPreview() {
+        if !locked { hide() }
     }
 }

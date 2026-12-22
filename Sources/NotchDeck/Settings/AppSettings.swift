@@ -539,7 +539,8 @@ extension Color {
 
     var hexString: String {
         guard let c = NSColor(self).usingColorSpace(.sRGB) else { return "#FFFFFF" }
-        return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255),
-                      Int(c.blueComponent * 255))
+        // Rounded: cutting the fraction off moved a colour a step darker with each save.
+        func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
     }
 }

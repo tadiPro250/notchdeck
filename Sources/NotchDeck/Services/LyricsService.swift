@@ -217,9 +217,9 @@ final class LyricsService: ObservableObject {
     static func cleaned(_ title: String) -> String {
         var t = title.replacingOccurrences(of: #"\s*[\(\[](feat\.?|ft\.?|with|from)\s[^\)\]]*[\)\]]"#, with: "",
                                            options: [.regularExpression, .caseInsensitive])
-        t = t.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(remaster|version|edit|live|mix|mono|stereo|bonus|demo)[^\)\]]*[\)\]]"#,
+        t = t.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*\b(remaster(ed)?|version|edit|live|mix|remix|mono|stereo|bonus|demo)\b[^\)\]]*[\)\]]"#,
                                    with: "", options: [.regularExpression, .caseInsensitive])
-        t = t.replacingOccurrences(of: #"\s+-\s+.*(remaster|version|edit|live|mix|mono|stereo|from|bonus|demo).*$"#, with: "",
+        t = t.replacingOccurrences(of: #"\s+-\s+(.*\s)?(remaster(ed)?|version|edit|live|mix|remix|mono|stereo|from|bonus|demo)\b.*$"#, with: "",
                                    options: [.regularExpression, .caseInsensitive])
         let trimmed = t.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? title : trimmed
@@ -233,7 +233,8 @@ final class LyricsService: ObservableObject {
         return first.isEmpty ? artist : first
     }
 
-    /// The decoded body, and whether the server answered at all (a 404 is an answer: no lyrics).
+    /// The decoded body, and whether the server answered at all (a 404 is an answer: no
+    /// lyrics; "too many requests" isn't).
     private static func get<T: Decodable>(_ url: URL) async -> (T?, Bool) {
         var request = URLRequest(url: url)
         request.setValue("NotchDeck (https://github.com)", forHTTPHeaderField: "User-Agent")
@@ -241,7 +242,7 @@ final class LyricsService: ObservableObject {
         for attempt in 0..<2 {
             if let (data, response) = try? await URLSession.shared.data(for: request),
                let status = (response as? HTTPURLResponse)?.statusCode {
-                return (status == 200 ? try? JSONDecoder().decode(T.self, from: data) : nil, status < 500)
+                return (status == 200 ? try? JSONDecoder().decode(T.self, from: data) : nil, status < 500 && status != 429)
             }
             if attempt == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
         }

@@ -21,7 +21,7 @@ final class SystemStats: ObservableObject {
     @Published private(set) var diskFreeGB: Double = 0
 
     private var previousTicks: (busy: UInt64, total: UInt64)?
-    private var previousNetwork: (received: UInt64, sent: UInt64, at: Date)?
+    private var previousNetwork: (counters: [String: (received: UInt32, sent: UInt32)], at: Date)?
     private var timer: Timer?
     private var diskSampledAt = Date.distantPast
 
@@ -65,31 +65,37 @@ final class SystemStats: ObservableObject {
         sampleBattery()
     }
 
-    /// Bytes per second across all non-loopback interfaces.
+    /// Bytes per second across the network ports (Wi-Fi, Ethernet, a tethered phone: all "en…").
+    /// A VPN or a bridge carries the same bytes again, so counting those too doubled the rate.
     private func sampleNetwork() {
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return }
         defer { freeifaddrs(pointer) }
-        var received: UInt64 = 0, sent: UInt64 = 0
+        var counters: [String: (received: UInt32, sent: UInt32)] = [:]
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
             guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_LINK),
-                  (Int32(entry.pointee.ifa_flags) & IFF_LOOPBACK) == 0,
+                  case let name = String(cString: entry.pointee.ifa_name), name.hasPrefix("en"),
                   let data = entry.pointee.ifa_data?.assumingMemoryBound(to: if_data.self) else { continue }
-            received += UInt64(data.pointee.ifi_ibytes)
-            sent += UInt64(data.pointee.ifi_obytes)
+            counters[name] = (data.pointee.ifi_ibytes, data.pointee.ifi_obytes)
         }
         let now = Date()
         if let previous = previousNetwork {
             let seconds = max(now.timeIntervalSince(previous.at), 0.5)
-            // The 32-bit counters wrap; ignore that sample rather than show nonsense.
-            if received >= previous.received, sent >= previous.sent {
-                downloadRate = Double(received - previous.received) / seconds
-                uploadRate = Double(sent - previous.sent) / seconds
+            var received = 0.0, sent = 0.0
+            for (name, now) in counters {
+                guard let before = previous.counters[name] else { continue }
+                // The 32-bit counters wrap every 4 GB, which `&-` sees through. A huge step means
+                // the port was reset instead.
+                let down = now.received &- before.received, up = now.sent &- before.sent
+                if down < .max / 2 { received += Double(down) }
+                if up < .max / 2 { sent += Double(up) }
             }
+            downloadRate = received / seconds
+            uploadRate = sent / seconds
         }
-        previousNetwork = (received, sent, now)
+        previousNetwork = (counters, now)
     }
 
     /// Health, cycle count and temperature from the battery controller.
@@ -130,7 +136,7 @@ final class SystemStats: ObservableObject {
         let idle = UInt64(info.cpu_ticks.2), nice = UInt64(info.cpu_ticks.3)
         let busy = user + system + nice
         let total = busy + idle
-        if let previous = previousTicks, total > previous.total {
+        if let previous = previousTicks, total > previous.total, busy >= previous.busy {
             cpu = Double(busy - previous.busy) / Double(total - previous.total)
         }
         previousTicks = (busy, total)

@@ -493,7 +493,8 @@ final class CatBrain: ObservableObject {
         }
         if isSick {
             alertOnce("sick", CatAlert(symbol: "cross.case.fill", title: "\(name) is sick",
-                                       detail: "Take it to the vet from its card", tint: .red))
+                                       detail: settings.catFeeding == .hover ? "Take it to the vet from its card"
+                                           : "Open the notch → Widgets and press Vet", tint: .red))
         } else if health > 0.5 {
             announced.remove("sick")
         }
@@ -639,9 +640,16 @@ struct CatFigure: View {
                  eyes: .closed, droop: 1, tongue: false, tilt: 8)
             for i in 0..<3 {
                 let phase = (t * 0.5 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1)
-                let text = Text("z").font(.system(size: 7 + CGFloat(i) * 2, weight: .bold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.85 * (1 - phase)))
-                context.draw(text, at: CGPoint(x: 86 + phase * 10, y: 38 - phase * 30))
+                // Drawn as lines: laying out text on every frame cost more than the whole dog.
+                let size = 4 + Double(i) * 1.2
+                let origin = CGPoint(x: 86 + phase * 10 - size / 2, y: 38 - phase * 30 - size / 2)
+                var z = Path()
+                z.move(to: origin)
+                z.addLine(to: CGPoint(x: origin.x + size, y: origin.y))
+                z.addLine(to: CGPoint(x: origin.x, y: origin.y + size))
+                z.addLine(to: CGPoint(x: origin.x + size, y: origin.y + size))
+                context.stroke(z, with: .color(.white.opacity(0.85 * (1 - phase))),
+                               style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
 
         case .lie, .sick, .vomit:
@@ -917,6 +925,7 @@ final class DesktopCat {
     /// Whether the last decision was made at night, to wake up with a stretch.
     private var sleptTonight = false
     private var unlockObserver: NSObjectProtocol?
+    private var displayObserver: NSObjectProtocol?
     private var screenObservers: [NSObjectProtocol] = []
 
     /// The window around the cat in screen mode, at size 1: room for the card above it.
@@ -973,6 +982,13 @@ final class DesktopCat {
             self.lastTick = Date()
             self.schedule(fast: true)
         })
+        // A monitor coming or going, or the Dock moving: keep it on the screen it lives on.
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.targetX = nil
+            self?.relayout()
+        }
         unlockObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
         ) { [weak self] _ in self?.greet() }
@@ -980,9 +996,10 @@ final class DesktopCat {
 
     private var onNotch: Bool { settings.catPlacement == .notch }
 
-    /// The screen the cat lives on: the one with the notch in notch mode, else the main one.
+    /// The screen the cat lives on: the one with the notch in notch mode, else the main one (with
+    /// the menu bar). `NSScreen.main` is the one with the active window, which changes as you work.
     private var screen: NSScreen? {
-        onNotch ? (NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main) : NSScreen.main
+        onNotch ? (NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first) : NSScreen.screens.first
     }
 
     /// Height of the band beside the notch the cat sits in.
@@ -1174,6 +1191,8 @@ final class DesktopCat {
                 let facing = mouse.x > x
                 if state.facingRight != facing { state.facingRight = facing }
             }
+            // Resting, it still follows the floor when the Dock hides or grows.
+            place()
             if now >= poseUntil { decide(screen: screen) }
         }
     }
@@ -1247,6 +1266,13 @@ final class DesktopCat {
         }
     }
 
+    /// The part of `range` within `reach` of `x`. An `x` outside it (the screen just got smaller)
+    /// counts as its nearest end.
+    static func stretch(of range: ClosedRange<CGFloat>, around x: CGFloat, reach: CGFloat) -> ClosedRange<CGFloat> {
+        let x = min(max(x, range.lowerBound), range.upperBound)
+        return max(range.lowerBound, x - reach)...min(range.upperBound, x + reach)
+    }
+
     private func decide(screen: NSScreen) {
         let now = Date()
         func rest(_ pose: CatBrain.Pose, _ seconds: ClosedRange<TimeInterval>) {
@@ -1259,7 +1285,7 @@ final class DesktopCat {
             let range = walkRange(screen)
             // Sniffing is pottering about nearby; walking goes somewhere.
             let reach: CGFloat = pose == .sniff ? 140 : .greatestFiniteMagnitude
-            targetX = CGFloat.random(in: max(range.lowerBound, x - reach)...min(range.upperBound, x + reach))
+            targetX = CGFloat.random(in: Self.stretch(of: range, around: x, reach: reach))
         }
 
         // Bedtime to wake-up it sleeps, right through. Woken, it settles straight back down.
@@ -1384,11 +1410,16 @@ private struct DesktopCatView: View {
         }
     }
 
+    private var frameInterval: Double {
+        if brain.pose.travels || state.playfulSince != nil { return 1 / 24 }
+        return brain.pose == .sleep || brain.pose == .sick ? 1 / 6 : 1 / 12
+    }
+
     private func cat(_ scale: CGFloat) -> some View {
         ZStack(alignment: .top) {
-            // Smooth while it moves; a sitting or sleeping dog (breathing, wagging, blinking) looks
-            // the same at 12 frames a second and costs half as much.
-            TimelineView(.animation(minimumInterval: brain.pose.travels || state.playfulSince != nil ? 1 / 24 : 1 / 12)) { context in
+            // Smooth while it moves; a sitting dog (wagging, blinking) looks the same at 12 frames a
+            // second, and a sleeping one, which only breathes, at 6. Each frame costs CPU all day.
+            TimelineView(.animation(minimumInterval: frameInterval)) { context in
                 let playing = state.playfulSince != nil
                 let t = context.date.timeIntervalSinceReferenceDate
                     * (brain.pose.travels ? (playing ? 10 : 7) * brain.pace : 2)

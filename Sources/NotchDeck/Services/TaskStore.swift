@@ -182,6 +182,8 @@ final class TaskStore: ObservableObject {
     func setDue(_ id: UUID, _ date: Date?) {
         update(id) { $0.due = date }
         lastNudge[id] = nil
+        // More time (or no deadline): nothing left to ask about.
+        if nudge?.id == id, nudge?.isOverdue() == false { clearNudge(id) }
     }
 
     func rename(_ id: UUID, _ title: String) {
@@ -253,6 +255,8 @@ final class TaskStore: ObservableObject {
         guard settings.taskNudges, let task = current, task.isOverdue(), nudge?.id != task.id else { return }
         let interval = Double(settings.taskNudgeMinutes) * 60
         if let last = lastNudge[task.id], Date().timeIntervalSince(last) < interval { return }
+        // Nobody there to answer: wait until you're back, rather than ringing at an empty chair.
+        guard Self.idleSeconds < 120 else { return }
         lastNudge[task.id] = Date()
         nudge = task
         NSSound(named: NSSound.Name(settings.alarmSound))?.play()
@@ -295,7 +299,13 @@ final class TaskStore: ObservableObject {
     // MARK: Saving
 
     private func load() {
-        guard let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        guard let data = try? Data(contentsOf: file) else { return }
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
+            // Unreadable: the next save would write over it, so keep a copy to recover from.
+            let copy = file.deletingLastPathComponent().appendingPathComponent("tasks-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: file, to: copy)
+            return
+        }
         tasks = saved.tasks
         pinnedCurrent = saved.pinnedCurrent
         focusLog = saved.focusLog

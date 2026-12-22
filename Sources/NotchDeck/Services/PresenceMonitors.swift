@@ -28,10 +28,10 @@ final class FocusWatcher: ObservableObject {
     private func read() {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("Assertions.json")),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            needsFullDiskAccess = true
+            if !needsFullDiskAccess { needsFullDiskAccess = true }
             return
         }
-        needsFullDiskAccess = false
+        if needsFullDiskAccess { needsFullDiskAccess = false }
         let records = ((json["data"] as? [[String: Any]])?.first?["storeAssertionRecords"] as? [[String: Any]]) ?? []
         var name: String?
         if let record = records.first {
@@ -40,7 +40,7 @@ final class FocusWatcher: ObservableObject {
         }
         if hasReading, name != activeFocus { onChange?(name) }
         hasReading = true
-        activeFocus = name
+        if name != activeFocus { activeFocus = name }
     }
 
     private func modeName(_ identifier: String) -> String? {
