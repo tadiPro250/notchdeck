@@ -22,6 +22,8 @@ final class WeatherService: ObservableObject {
     private let settings: AppSettings
     private var timer: Timer?
     private var bag = Set<AnyCancellable>()
+    private var retry: DispatchWorkItem?
+    private var failures = 0
     private var place: (query: String, latitude: Double, longitude: Double, name: String)?
 
     init(settings: AppSettings, live: Bool = true) {
@@ -46,36 +48,69 @@ final class WeatherService: ObservableObject {
             problem = "Set your city in Settings → Weather"
             return
         }
+        retry?.cancel()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let place = try await self.locate(city)
                 let weather = try await Self.forecast(place: place, unit: unit)
                 await MainActor.run {
+                    guard self.isCurrent(city, unit) else { return }
+                    self.failures = 0
                     self.weather = weather
                     self.problem = nil
                 }
+            } catch is UnknownCity {
+                await MainActor.run {
+                    guard self.isCurrent(city, unit) else { return }
+                    self.weather = nil
+                    self.problem = "No place called \(city) found"
+                }
             } catch {
-                await MainActor.run { self.problem = "Couldn't load weather for \(city)" }
+                await MainActor.run {
+                    guard self.isCurrent(city, unit) else { return }
+                    self.problem = "Couldn't load weather for \(city)"
+                    self.retrySoon()
+                }
             }
         }
     }
 
+    private struct UnknownCity: Error {}
+
+    /// The city or the units may have changed while the answer was on its way.
+    private func isCurrent(_ city: String, _ unit: TemperatureUnit) -> Bool {
+        city == settings.weatherCity.trimmingCharacters(in: .whitespaces) && unit == settings.temperatureUnit
+    }
+
+    /// Offline, usually just after waking: again in a minute, then less and less often.
+    private func retrySoon() {
+        failures += 1
+        let work = DispatchWorkItem { [weak self] in self?.refresh() }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(60 * pow(2, Double(failures - 1)), 30 * 60), execute: work)
+    }
+
     private func locate(_ city: String) async throws -> (query: String, latitude: Double, longitude: Double, name: String) {
         if let place, place.query == city { return place }
-        var components = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
-        components.queryItems = [URLQueryItem(name: "name", value: city), URLQueryItem(name: "count", value: "1")]
-        struct Response: Decodable {
-            struct Result: Decodable { let name: String; let latitude: Double; let longitude: Double }
-            let results: [Result]?
-        }
-        let (data, _) = try await URLSession.shared.data(from: components.url!)
-        guard let first = try JSONDecoder().decode(Response.self, from: data).results?.first else {
-            throw URLError(.cannotFindHost)
-        }
+        // "Pune, India" is understood, "London, UK" and "New York, USA" aren't: then the part
+        // before the comma does.
+        var match = try await Self.search(city)
+        if match == nil, let comma = city.firstIndex(of: ",") { match = try await Self.search(String(city[..<comma])) }
+        guard let first = match else { throw UnknownCity() }
         let found = (query: city, latitude: first.latitude, longitude: first.longitude, name: first.name)
         await MainActor.run { self.place = found }
         return found
+    }
+
+    private struct Place: Decodable { let name: String; let latitude: Double; let longitude: Double }
+
+    private static func search(_ name: String) async throws -> Place? {
+        var components = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
+        components.queryItems = [URLQueryItem(name: "name", value: name), URLQueryItem(name: "count", value: "1")]
+        struct Response: Decodable { let results: [Place]? }
+        let (data, _) = try await URLSession.shared.data(from: components.url!)
+        return try JSONDecoder().decode(Response.self, from: data).results?.first
     }
 
     private static func forecast(place: (query: String, latitude: Double, longitude: Double, name: String),

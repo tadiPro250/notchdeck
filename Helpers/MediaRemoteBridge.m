@@ -36,11 +36,18 @@ static void load(void) {
 }
 
 static void emit(NSDictionary *object) {
+    // Raises on anything JSON can't carry, which would take the whole helper down.
+    if (![NSJSONSerialization isValidJSONObject:object]) return;
     NSData *json = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
     if (!json) return;
     fwrite(json.bytes, 1, json.length, stdout);
     fputc('\n', stdout);
     fflush(stdout);
+}
+
+// A live stream's length can be infinite or not a number, and JSON has neither.
+static NSNumber *finite(id value) {
+    return [value isKindOfClass:[NSNumber class]] && isfinite([value doubleValue]) ? value : nil;
 }
 
 static NSString *sha(NSData *data) {
@@ -69,9 +76,9 @@ static void report(void) {
                     if ((v = info[@"kMRMediaRemoteNowPlayingInfoTitle"])) out[@"title"] = v;
                     if ((v = info[@"kMRMediaRemoteNowPlayingInfoArtist"])) out[@"artist"] = v;
                     if ((v = info[@"kMRMediaRemoteNowPlayingInfoAlbum"])) out[@"album"] = v;
-                    if ((v = info[@"kMRMediaRemoteNowPlayingInfoDuration"])) out[@"duration"] = v;
-                    if ((v = info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"])) out[@"elapsed"] = v;
-                    if ((v = info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"])) out[@"rate"] = v;
+                    if ((v = finite(info[@"kMRMediaRemoteNowPlayingInfoDuration"]))) out[@"duration"] = v;
+                    if ((v = finite(info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"]))) out[@"elapsed"] = v;
+                    if ((v = finite(info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"]))) out[@"rate"] = v;
                     // What kind of media it is, for telling a song from a film.
                     if ((v = info[@"kMRMediaRemoteNowPlayingInfoMediaType"])) out[@"mediaType"] = [v description];
                     if ((v = info[@"kMRMediaRemoteNowPlayingInfoIsMusicApp"])) out[@"isMusicApp"] = v;
@@ -86,6 +93,10 @@ static void report(void) {
                             out[@"artwork"] = [art base64EncodedStringWithOptions:0];
                             lastArtworkHash = h;
                         }
+                    } else {
+                        // NotchDeck drops its picture here too, so the next one is sent in full
+                        // even if it's the same as the last.
+                        lastArtworkHash = nil;
                     }
                 }
                 emit(out);

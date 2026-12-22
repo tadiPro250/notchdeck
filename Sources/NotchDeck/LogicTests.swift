@@ -1,0 +1,83 @@
+import SwiftUI
+
+/// `--test-logic` (with the alarm cases in ClockCenter): small rules that have gone wrong before.
+enum LogicTests {
+    static func run() {
+        func check(_ name: String, _ passed: Bool) { print("\(SelfTest.mark(passed)) \(name)") }
+        let calendar = Calendar.current
+        let now = Date()
+        let today = calendar.startOfDay(for: now)
+        func day(_ offset: Int, hour: Int = 0) -> Date {
+            calendar.date(bySettingHour: hour, minute: 0, second: 0, of: calendar.date(byAdding: .day, value: offset, to: today)!)!
+        }
+
+        // Colours survive being saved.
+        let hexes = ["#FF6FA8", "#1DD1A1", "#54A0FF", "#000000", "#FFFFFF", "#010203"]
+        check("colours: hex → colour → hex is the same", hexes.allSatisfy { Color(hex: $0)?.hexString == $0 })
+
+        // Playback position.
+        var track = Track(title: "T", artist: "A", album: "", duration: 100, position: 10, isPlaying: true, player: nil,
+                          bundleID: nil, appName: "X", artworkURL: nil, fetchedAt: now)
+        check("track: 10 s on is 10 s further", track.position(at: now.addingTimeInterval(10)) == 20)
+        var later = track
+        later.position = 11.6
+        later.fetchedAt = now.addingTimeInterval(1.5)
+        check("track: a later reading of the same playback isn't news", track.matches(later, at: later.fetchedAt))
+        later.position = 40
+        check("track: a seek is", !track.matches(later, at: later.fetchedAt))
+        later = track
+        later.isPlaying = false
+        check("track: a pause is", !track.matches(later, at: now))
+        track.rate = 1.5
+        check("track: at 1.5× it's 15 s further", track.position(at: now.addingTimeInterval(10)) == 25)
+        check("track: never past the end", track.position(at: now.addingTimeInterval(1000)) == 100)
+        check("times: 59:59, then 1:00:00", Scrubber.clock(3599) == "59:59" && Scrubber.clock(3600) == "1:00:00")
+        check("times: an endless stream doesn't crash", Scrubber.clock(.infinity) == "0:00")
+
+        // Lyrics: what's stripped from a title before searching.
+        let titles = [("Alive (Deliverance)", "Alive (Deliverance)"), ("Song - Remastered 2011", "Song"),
+                      ("Song - 2011 Remaster", "Song"), ("Song (Live at Wembley)", "Song"), ("Song (feat. X)", "Song"),
+                      ("Song - Radio Edit", "Song"), ("Moon - Olive Tree", "Moon - Olive Tree"), ("Song - Live", "Song")]
+        for (title, expected) in titles {
+            let got = LyricsService.cleaned(title)
+            check("lyrics: \u{201C}\(title)\u{201D} → \u{201C}\(got)\u{201D}", got == expected)
+        }
+
+        // Reminders.
+        func reminder(_ due: Date, time: Bool) -> ReminderItem {
+            ReminderItem(id: "r", title: "", due: due, listName: "", color: .blue, priority: 0, hasTime: time)
+        }
+        check("reminders: due today with no time isn't overdue at noon", !reminder(today, time: false).isOverdue(at: day(0, hour: 12)))
+        check("reminders: the day after, it is", reminder(today, time: false).isOverdue(at: day(1, hour: 1)))
+        check("reminders: due at 9:00 is overdue at noon", reminder(day(0, hour: 9), time: true).isOverdue(at: day(0, hour: 12)))
+
+        // Calendar wording.
+        func event(_ start: Date, _ end: Date, allDay: Bool) -> CalendarEvent {
+            CalendarEvent(id: "e", title: "", start: start, end: end, isAllDay: allDay, color: .blue, location: nil)
+        }
+        let trip = event(day(-2), day(3), allDay: true)
+        check("calendar: a trip that began two days ago is on today", EventTime.describe(trip) == "All day" && EventTime.short(trip) == "all day")
+        check("calendar: a night shift isn't tomorrow",
+              !EventTime.describe(event(day(-1, hour: 22), day(0, hour: 6), allDay: false)).contains("Tomorrow"))
+        check("calendar: tomorrow is", EventTime.describe(event(day(1, hour: 9), day(1, hour: 10), allDay: false)).hasPrefix("Tomorrow"))
+
+        // Countdown.
+        var widget = WidgetItem(kind: .countdown)
+        widget.text = "Christmas"
+        widget.date = day(-3)
+        check("countdown: a preset that's passed moves on to the next", CountdownWidget.target(widget, at: now).map { $0 > now } == true)
+        widget.date = today
+        check("countdown: on the day it says Today",
+              CountdownWidget.left(until: CountdownWidget.target(widget, at: now), at: now).0 == "Today")
+        widget.text = "My exam"
+        widget.date = day(-3)
+        check("countdown: your own date stays put", CountdownWidget.target(widget, at: now) == day(-3))
+        check("countdown: the last hour counts minutes",
+              CountdownWidget.left(until: now.addingTimeInterval(1800), at: now) == ("30", "minutes to go"))
+
+        // The dog, after its screen shrank under it.
+        let stretch = DesktopCat.stretch(of: 0...1400, around: 3000, reach: 140)
+        check("dog: off the edge of a smaller screen it stays in range", stretch == 1260...1400)
+        check("dog: anywhere goes", DesktopCat.stretch(of: 0...1400, around: 700, reach: .greatestFiniteMagnitude) == 0...1400)
+    }
+}

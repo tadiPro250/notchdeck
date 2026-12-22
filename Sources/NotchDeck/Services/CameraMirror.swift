@@ -8,9 +8,11 @@ final class CameraMirror: ObservableObject {
 
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "notchdeck.camera")
-    private var configured = false
+    /// The Mirror tab is showing. The answer to the permission prompt can come long after it's gone.
+    private var wanted = false
 
     func start() {
+        wanted = true
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             authorization = .authorized
@@ -19,7 +21,7 @@ final class CameraMirror: ObservableObject {
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
                     self?.authorization = granted ? .authorized : .denied
-                    if granted { self?.start() }
+                    if granted, self?.wanted == true { self?.start() }
                 }
             }
         default:
@@ -28,6 +30,7 @@ final class CameraMirror: ObservableObject {
     }
 
     func stop() {
+        wanted = false
         queue.async { [weak self] in
             guard let self, self.session.isRunning else { return }
             self.session.stopRunning()
@@ -40,8 +43,12 @@ final class CameraMirror: ObservableObject {
     }
 
     private func run() {
-        if !configured {
+        guard !session.isRunning else { return }
+        // Looked up each time until one is there: a camera can be plugged in later, or unplugged.
+        let current = session.inputs.first as? AVCaptureDeviceInput
+        if current?.device.isConnected != true {
             session.beginConfiguration()
+            session.inputs.forEach(session.removeInput)
             session.sessionPreset = .high
             let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
                 ?? AVCaptureDevice.default(for: .video)
@@ -49,9 +56,8 @@ final class CameraMirror: ObservableObject {
                 session.addInput(input)
             }
             session.commitConfiguration()
-            configured = true
         }
-        guard !session.isRunning else { return }
+        guard !session.inputs.isEmpty else { return }
         session.startRunning()
         DispatchQueue.main.async { self.isRunning = true }
     }

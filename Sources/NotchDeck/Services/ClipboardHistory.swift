@@ -89,7 +89,21 @@ final class ClipboardHistory: ObservableObject {
     }
 
     func settingsChanged() {
-        if settings.clipboardPersist { save() } else { try? FileManager.default.removeItem(at: store) }
+        trim()
+        if settings.clipboardPersist {
+            save()
+        } else {
+            // On the queue that writes it, behind any save still waiting there: that one would
+            // otherwise put the file straight back.
+            let store = store
+            Self.keyQueue.async { try? FileManager.default.removeItem(at: store) }
+        }
+    }
+
+    /// Drops the oldest items over the limit. Pinned ones don't count and stay.
+    private func trim() {
+        let extra = Set(items.filter { !$0.pinned }.dropFirst(max(settings.clipboardLimit, 1)).map(\.id))
+        if !extra.isEmpty { items.removeAll { extra.contains($0.id) } }
     }
 
     private func poll() {
@@ -118,10 +132,7 @@ final class ClipboardHistory: ObservableObject {
             items.remove(at: existing)
         }
         items.insert(Item(content: content, date: Date()), at: 0)
-        let unpinned = items.filter { !$0.pinned }
-        if unpinned.count > settings.clipboardLimit, let oldest = unpinned.last {
-            items.removeAll { $0.id == oldest.id }
-        }
+        trim()
         save()
     }
 
@@ -175,7 +186,11 @@ final class ClipboardHistory: ObservableObject {
                     return nil
                 }
                 // Anything copied while the key was loading stays on top.
-                self.items = self.items + loaded.filter { old in !self.items.contains { $0.content == old.content } }
+                let early = self.items
+                self.items = early + loaded.filter { old in !early.contains { $0.content == old.content } }
+                self.trim()
+                // Those copies were saved on their own, over the history just read.
+                if !early.isEmpty { self.save() }
             }
         }
     }

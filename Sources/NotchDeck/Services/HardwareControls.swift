@@ -32,7 +32,8 @@ final class AudioDevices: ObservableObject {
     @Published private(set) var micName = "Microphone"
 
     /// Input volume before a mute done by zeroing the volume (for mics without a mute control).
-    private var savedInputVolume: Float32?
+    /// Per device: another mic (AirPods connecting) isn't muted because the last one was.
+    private var savedInputVolumes: [AudioObjectID: Float32] = [:]
     private var listener: AudioObjectPropertyListenerBlock?
 
     init(live: Bool = true) {
@@ -83,11 +84,12 @@ final class AudioDevices: ObservableObject {
             if target {
                 var current: Float32 = 0
                 AudioObjectGetPropertyData(input, &volume, 0, nil, &size, &current)
-                savedInputVolume = current
+                savedInputVolumes[input] = current
                 var zero: Float32 = 0
                 AudioObjectSetPropertyData(input, &volume, 0, nil, size, &zero)
             } else {
-                var restored = savedInputVolume ?? 0.75
+                let saved = savedInputVolumes.removeValue(forKey: input) ?? 0
+                var restored: Float32 = saved > 0.01 ? saved : 0.75
                 AudioObjectSetPropertyData(input, &volume, 0, nil, size, &restored)
             }
         }
@@ -105,9 +107,8 @@ final class AudioDevices: ObservableObject {
                                                   mElement: kAudioObjectPropertyElementMain)
             var value: UInt32 = 0
             var size = UInt32(MemoryLayout<UInt32>.size)
-            if AudioObjectGetPropertyData(input, &mute, 0, nil, &size, &value) == noErr {
-                micMuted = value != 0 || savedInputVolume != nil && micMuted
-            }
+            let muted = AudioObjectGetPropertyData(input, &mute, 0, nil, &size, &value) == noErr && value != 0
+            micMuted = muted || savedInputVolumes[input] != nil
         }
     }
 
@@ -171,6 +172,8 @@ final class ExternalDisplays: ObservableObject {
         let id: Int
         let name: String
         var brightness: Double
+        /// What the monitor calls full brightness: usually 100, but not always.
+        fileprivate let maximum: Double
         fileprivate let service: CFTypeRef
 
         static func == (a: Display, b: Display) -> Bool { a.id == b.id && a.brightness == b.brightness && a.name == b.name }
@@ -214,9 +217,9 @@ final class ExternalDisplays: ObservableObject {
                 guard location == "External", let service = create(kCFAllocatorDefault, entry)?.takeRetainedValue()
                 else { continue }
                 index += 1
-                let level = self.readBrightness(service) ?? 0.5
+                let (level, maximum) = self.readBrightness(service) ?? (0.5, 100)
                 found.append(Display(id: index, name: index == 1 ? "External display" : "External display \(index)",
-                                     brightness: level, service: service))
+                                     brightness: level, maximum: maximum, service: service))
             }
             DispatchQueue.main.async { self.displays = found }
         }
@@ -228,7 +231,7 @@ final class ExternalDisplays: ObservableObject {
         // DDC is slow; coalesce slider drags.
         pending[display.id]?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.writeVCP(display.service, code: 0x10, value: UInt16((brightness * 100).rounded()))
+            self?.writeVCP(display.service, code: 0x10, value: UInt16((min(max(brightness, 0), 1) * display.maximum).rounded()))
         }
         pending[display.id] = work
         queue.asyncAfter(deadline: .now() + 0.05, execute: work)
@@ -250,7 +253,7 @@ final class ExternalDisplays: ObservableObject {
         }
     }
 
-    private func readBrightness(_ service: CFTypeRef) -> Double? {
+    private func readBrightness(_ service: CFTypeRef) -> (level: Double, maximum: Double)? {
         guard let write, let read else { return nil }
         var request: [UInt8] = [0x82, 0x01, 0x10, 0]
         request[3] = request[0..<3].reduce(0x6E ^ 0x51) { $0 ^ $1 }
@@ -261,7 +264,7 @@ final class ExternalDisplays: ObservableObject {
         guard result == kIOReturnSuccess else { return nil }
         let maximum = Double(UInt16(reply[6]) << 8 | UInt16(reply[7]))
         let current = Double(UInt16(reply[8]) << 8 | UInt16(reply[9]))
-        return maximum > 0 ? current / maximum : nil
+        return maximum > 0 ? (min(current / maximum, 1), maximum) : nil
     }
 }
 
@@ -277,6 +280,7 @@ final class KeyboardBacklight: ObservableObject {
     private var getter: GetFn?
     private var setter: SetFn?
     private var savedLevel: Double = 0.5
+    private var lastSet = Date.distantPast
 
     init(live: Bool = true) {
         guard live,
@@ -302,7 +306,14 @@ final class KeyboardBacklight: ObservableObject {
         level = Double(getter(client, NSSelectorFromString("brightnessForKeyboard:"), keyboardID))
     }
 
+    /// Before stepping: macOS dims the keys by itself in the light, and the level may have moved
+    /// since it was last read. Not straight after setting it, while it's still fading there.
+    func refreshIfStale() {
+        if Date().timeIntervalSince(lastSet) > 1.5 { refresh() }
+    }
+
     func set(_ value: Double) {
+        lastSet = Date()
         guard let client, let setter else { return }
         let clamped = min(max(value, 0), 1)
         _ = setter(client, NSSelectorFromString("setBrightness:forKeyboard:"), Float(clamped), keyboardID)
