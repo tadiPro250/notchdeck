@@ -75,6 +75,15 @@ enum LogicTests {
         check("countdown: the last hour counts minutes",
               CountdownWidget.left(until: now.addingTimeInterval(1800), at: now) == ("30", "minutes to go"))
 
+        // External monitors: brightness replies.
+        let reply: [UInt8] = [0x6E, 0x88, 0x02, 0x00, 0x10, 0x00, 0x00, 0xC8, 0x00, 0x64, 0x00, 0x00]
+        check("monitor: 100 of 200 is half", ExternalDisplays.brightness(in: reply).map { $0 == (0.5, 200) } == true)
+        var refused = reply
+        refused[3] = 1
+        check("monitor: noise, silence and refusals are ignored",
+              [[UInt8](repeating: 0xFF, count: 12), [UInt8](repeating: 0, count: 12), refused]
+                  .allSatisfy { ExternalDisplays.brightness(in: $0) == nil })
+
         // The dog, after its screen shrank under it.
         let stretch = DesktopCat.stretch(of: 0...1400, around: 3000, reach: 140)
         check("dog: off the edge of a smaller screen it stays in range", stretch == 1260...1400)
