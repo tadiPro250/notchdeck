@@ -382,6 +382,8 @@ final class NotchController {
     private var dragPoll: Timer?
     private var dragChangeCount = 0
     private var externalDrag = false
+    private let dropCatcher = DropCatcher()
+    private var dropCleanup: DispatchWorkItem?
     private var pressBeganInside = false
     private var stickyUntil = Date.distantPast
     private var expandedWatch: Timer?
@@ -453,6 +455,17 @@ final class NotchController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self?.expand(tab: tab, sticky: true) }
         }
 
+        dropCatcher.onTarget = { [weak self] in self?.model.dropTargeted = $0 }
+        dropCatcher.onDrop = { [weak self] files in
+            guard let self else { return }
+            log.info("dropped \(files.count) file(s)")
+            self.services.tray.add(files)
+            self.model.tab = .tray
+            self.engaged = true
+            // Buttons work again at once. (Not from inside the drop, which its window is still handling.)
+            DispatchQueue.main.async { self.stopCatchingDrops() }
+        }
+
         wireState()
         installMonitors()
         let center = NotificationCenter.default
@@ -483,6 +496,7 @@ final class NotchController {
         menuObservers = []
         expandedWatch?.invalidate()
         dragPoll?.invalidate()
+        dropCatcher.hide()
         stopDwell()
         cancelPending()
         panel.orderOut(nil)
@@ -571,6 +585,7 @@ final class NotchController {
         stickyUntil = .distantPast
         engaged = false
         awaitingExit = triggerZone().contains(NSEvent.mouseLocation)
+        dropCatcher.hide()
         model.dropTargeted = false
         model.setExpanded(false)
         panel.ignoresMouseEvents = model.ringing == nil && model.nudge == nil
@@ -705,12 +720,18 @@ final class NotchController {
     /// should open as a drop target.
     private func startDragPolling() {
         dragPoll?.invalidate()
+        // The last drag's; this one tidies up after itself.
+        dropCleanup?.cancel()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             if NSEvent.pressedMouseButtons & 1 == 0 {
                 timer.invalidate()
                 self.dragPoll = nil
                 self.externalDrag = false
+                // The drop itself arrives a moment after the button is let go.
+                let cleanup = DispatchWorkItem { [weak self] in self?.stopCatchingDrops() }
+                self.dropCleanup = cleanup
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: cleanup)
                 return
             }
             if !self.externalDrag, NSPasteboard(name: .drag).changeCount != self.dragChangeCount {
@@ -720,6 +741,20 @@ final class NotchController {
         }
         RunLoop.main.add(timer, forMode: .common)
         dragPoll = timer
+    }
+
+    private func catchDrops() {
+        guard model.isExpanded else { return }
+        dropCatcher.show(over: model.screenRect)
+        // Out of the way, or the panel in front would swallow the drop.
+        panel.ignoresMouseEvents = true
+    }
+
+    private func stopCatchingDrops() {
+        guard dropCatcher.isActive else { return }
+        dropCatcher.hide()
+        model.dropTargeted = false
+        if model.isExpanded { panel.ignoresMouseEvents = false }
     }
 
     /// What opens the notch on hover: the notch itself and a few points either side, not the
@@ -760,6 +795,8 @@ final class NotchController {
         // A nudge waits behind an open panel, which still has to close when the pointer leaves.
         if model.ringing != nil || (model.nudge != nil && !model.isExpanded) { return }
         if model.isExpanded {
+            // Dragged onto a notch that was open already.
+            if externalDrag, !dropCatcher.isActive, model.screenRect.contains(point) { catchDrops() }
             // Lingering in the panel counts as using it.
             if !engaged, model.screenRect.contains(point), Date().timeIntervalSince(openedAt) > 0.7 { engaged = true }
             if collapseZone.contains(point) || atTopEdge(point) || isEditingText || menuTracking {
@@ -784,6 +821,7 @@ final class NotchController {
         if inZone {
             if externalDrag {
                 expand(tab: .tray)
+                catchDrops()
             } else {
                 startDwell()
             }
