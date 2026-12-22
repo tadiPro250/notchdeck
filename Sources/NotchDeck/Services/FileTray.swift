@@ -45,10 +45,18 @@ final class FileTray: ObservableObject {
 
     func add(_ urls: [URL]) {
         let copy = persists && AppSettings.shared.copyDroppedFiles
-        for url in urls {
-            let stored = copy ? (Self.copyIntoStorage(url) ?? url) : url
-            if !items.contains(stored) { items.append(stored) }
+        guard copy else { return append(urls) }
+        // Off the main thread: copying a film from another disk takes a while.
+        Self.copyQueue.async { [weak self] in
+            let stored = urls.map { Self.copyIntoStorage($0) ?? $0 }
+            DispatchQueue.main.async { self?.append(stored) }
         }
+    }
+
+    private static let copyQueue = DispatchQueue(label: "notchdeck.tray.copy", qos: .userInitiated)
+
+    private func append(_ urls: [URL]) {
+        for url in urls where !items.contains(url) { items.append(url) }
         save()
     }
 
@@ -65,7 +73,7 @@ final class FileTray: ObservableObject {
     }
 
     private static func copyIntoStorage(_ url: URL) -> URL? {
-        guard !url.path.hasPrefix(storage.path) else { return url }
+        guard !isStored(url) else { return url }
         let folder = storage.appendingPathComponent(UUID().uuidString.prefix(8).description, isDirectory: true)
         let target = folder.appendingPathComponent(url.lastPathComponent)
         do {
@@ -78,8 +86,14 @@ final class FileTray: ObservableObject {
     }
 
     private static func deleteIfStored(_ url: URL) {
-        guard url.path.hasPrefix(storage.path) else { return }
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        // Each copy has a folder of its own, right inside the storage folder. Only that goes.
+        let folder = url.deletingLastPathComponent()
+        guard isStored(url), folder.deletingLastPathComponent().path == storage.path else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private static func isStored(_ url: URL) -> Bool {
+        url.path.hasPrefix(storage.path + "/")
     }
 
     func open(_ url: URL) {

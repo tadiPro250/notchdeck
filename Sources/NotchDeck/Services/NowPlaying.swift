@@ -46,6 +46,8 @@ struct Track: Equatable {
     var artworkURL: String?
     var fetchedAt: Date
     var kind: MediaKind = .music
+    /// Playback speed: podcasts and videos are often at 1.5×.
+    var rate: Double = 1
     /// Only songs get the record player on the lock screen and a lyrics search.
     var isMusic: Bool { kind == .music }
 
@@ -53,8 +55,18 @@ struct Track: Equatable {
 
     func position(at date: Date) -> Double {
         guard isPlaying else { return position }
-        let now = position + date.timeIntervalSince(fetchedAt)
+        let now = position + date.timeIntervalSince(fetchedAt) * rate
         return duration > 0 ? min(now, duration) : now
+    }
+
+    /// The same moment of the same thing, give or take what a round trip to the player adds.
+    /// Two readings of a playing song always differ in `position` and `fetchedAt`.
+    func matches(_ other: Track, at date: Date) -> Bool {
+        var a = self, b = other
+        guard abs(a.position(at: date) - b.position(at: date)) < 0.25 else { return false }
+        a.position = 0; b.position = 0
+        b.fetchedAt = a.fetchedAt
+        return a == b
     }
 }
 
@@ -143,14 +155,15 @@ final class NowPlaying: ObservableObject {
         usesSystemNowPlaying = true
         let appName = update.bundleID.flatMap(Self.appName(for:)) ?? "Now Playing"
         let player = MediaPlayer.allCases.first { $0.bundleID == update.bundleID }
-        var position = update.elapsed ?? 0
+        var position = Self.sane(update.elapsed)
+        let rate = update.rate.map { $0.isFinite && $0 > 0 ? $0 : 1 } ?? 1
         if let stamp = update.timestamp, (update.rate ?? 0) > 0 {
-            position += Date().timeIntervalSince(stamp) * (update.rate ?? 1)
+            position += Date().timeIntervalSince(stamp) * rate
         }
         let next = Track(title: title, artist: update.artist ?? "", album: update.album ?? "",
-                         duration: update.duration ?? 0, position: position, isPlaying: update.playing,
+                         duration: Self.sane(update.duration), position: position, isPlaying: update.playing,
                          player: player, bundleID: update.bundleID, appName: appName,
-                         artworkURL: nil, fetchedAt: Date(), kind: Self.kind(update))
+                         artworkURL: nil, fetchedAt: Date(), kind: Self.kind(update), rate: rate)
         let sameItem = remoteTrack?.identity == next.identity
         remoteTrack = next
         if let data = update.artwork, let image = NSImage(data: data) {
@@ -219,7 +232,10 @@ final class NowPlaying: ObservableObject {
     }
 
     private func setTrack(_ next: Track?) {
-        if next != track { track = next }
+        // A reading that only confirms what's shown isn't news: publishing it redrew the notch
+        // every second and a half.
+        let same = next.flatMap { n in track.map { $0.matches(n, at: Date()) } } ?? (next == nil && track == nil)
+        if !same { track = next }
         if next == nil, artwork != nil {
             artworkKey = nil
             setArtwork(nil)
@@ -229,6 +245,12 @@ final class NowPlaying: ObservableObject {
     private func setArtwork(_ image: NSImage?) {
         artwork = image
         artworkAccent = image.flatMap(Self.accentColor).map { Color(nsColor: $0) }
+    }
+
+    /// A live stream can report an endless or unknown length; that counts as none.
+    private static func sane(_ seconds: Double?) -> Double {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return 0 }
+        return seconds
     }
 
     // MARK: Commands
@@ -252,7 +274,7 @@ final class NowPlaying: ObservableObject {
             current.fetchedAt = Date()
             track = current
         }
-        send(remote: "seek:\(max(seconds, 0))", script: "set player position to \(max(seconds, 0))")
+        send(remote: "seek:\(max(seconds, 0))", script: String(format: "set player position to %.2f", max(seconds, 0)))
     }
 
     func openPlayer(_ player: MediaPlayer? = nil) {
@@ -272,7 +294,7 @@ final class NowPlaying: ObservableObject {
         }
         guard let player = track?.player else { return }
         queue.async { [weak self] in
-            AppleScript.run("tell application \"\(player.rawValue)\" to \(script)")
+            AppleScript.run("tell application \"\(player.rawValue)\" to \(script)", cached: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self?.refresh() }
         }
     }
@@ -315,7 +337,7 @@ final class NowPlaying: ObservableObject {
         let title = text(2)
         guard !title.isEmpty else { return nil }
         return Track(title: title, artist: text(3), album: text(4),
-                     duration: number(5), position: number(6),
+                     duration: sane(number(5)), position: sane(number(6)),
                      isPlaying: text(1) == "playing", player: player, bundleID: player.bundleID,
                      appName: player.rawValue,
                      artworkURL: result.numberOfItems >= 7 ? text(7) : nil,
@@ -519,7 +541,12 @@ final class MediaRemoteBridge {
         process.standardError = FileHandle.nullDevice
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                // End of file: the helper is gone. Left in place, the handler is called again
+                // and again for the same end of file.
+                handle.readabilityHandler = nil
+                return
+            }
             DispatchQueue.main.async { self?.consume(data) }
         }
         process.terminationHandler = { [weak self] _ in
@@ -547,6 +574,8 @@ final class MediaRemoteBridge {
 
     private func restart() {
         process = nil
+        // Half a line from the old helper would spoil the new one's first.
+        buffer = Data()
         restarts += 1
         // Give up after repeated crashes and fall back to scripting.
         guard restarts < 4 else {
@@ -595,7 +624,7 @@ enum AppleScript {
     private static let lock = NSLock()
 
     @discardableResult
-    static func run(_ source: String) -> NSAppleEventDescriptor? {
+    static func run(_ source: String, cached keep: Bool = true) -> NSAppleEventDescriptor? {
         lock.lock()
         defer { lock.unlock() }
         let script: NSAppleScript
@@ -604,7 +633,7 @@ enum AppleScript {
         } else {
             guard let compiled = NSAppleScript(source: source) else { return nil }
             compiled.compileAndReturnError(nil)
-            cache[source] = compiled
+            if keep { cache[source] = compiled }
             script = compiled
         }
         var error: NSDictionary?

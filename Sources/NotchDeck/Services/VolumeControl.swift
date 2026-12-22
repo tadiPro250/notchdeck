@@ -11,6 +11,8 @@ final class VolumeControl: ObservableObject {
 
     private var device = AudioObjectID(kAudioObjectUnknown)
     private var lastWrite = Date.distantPast
+    /// The level before a mute, on an output that has a volume but no mute control.
+    private var levelBeforeMute: Double?
 
     private var volumeAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -49,13 +51,30 @@ final class VolumeControl: ObservableObject {
         var volume = Float32(min(max(value, 0), 1))
         AudioObjectSetPropertyData(device, &volumeAddress, 0, nil, UInt32(MemoryLayout<Float32>.size), &volume)
         level = Double(volume)
-        if isMuted, volume > 0 { setMuted(false) }
+        guard isMuted, volume > 0 else { return }
+        if levelBeforeMute != nil {
+            levelBeforeMute = nil
+            isMuted = false
+        } else {
+            setMuted(false)
+        }
     }
 
     func setMuted(_ muted: Bool) {
         lastWrite = Date()
         var value: UInt32 = muted ? 1 : 0
-        AudioObjectSetPropertyData(device, &muteAddress, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        if AudioObjectSetPropertyData(device, &muteAddress, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr {
+            isMuted = muted
+            return
+        }
+        // No mute control: turn the volume right down, and back up afterwards.
+        guard muted != isMuted else { return }
+        let target = muted ? 0 : levelBeforeMute ?? 0.25
+        var volume = Float32(target)
+        guard AudioObjectSetPropertyData(device, &volumeAddress, 0, nil, UInt32(MemoryLayout<Float32>.size), &volume) == noErr
+        else { return }
+        levelBeforeMute = muted ? level : nil
+        level = target
         isMuted = muted
     }
 
@@ -68,6 +87,7 @@ final class VolumeControl: ObservableObject {
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defaultDeviceAddress, 0, nil, &size, &id)
         device = id
+        levelBeforeMute = nil
         AudioObjectAddPropertyListenerBlock(device, &volumeAddress, .main, changeListener)
         AudioObjectAddPropertyListenerBlock(device, &muteAddress, .main, changeListener)
         read(notify: false)
@@ -82,7 +102,8 @@ final class VolumeControl: ObservableObject {
         let hasMute = AudioObjectGetPropertyData(device, &muteAddress, 0, nil, &size, &mute) == noErr
 
         let newLevel = hasVolume ? Double(volume) : level
-        let newMuted = hasMute && mute != 0
+        if hasVolume, volume > 0.001 { levelBeforeMute = nil }
+        let newMuted = hasMute ? mute != 0 : levelBeforeMute != nil
         let changed = abs(newLevel - level) > 0.001 || newMuted != isMuted
         level = newLevel
         isMuted = newMuted

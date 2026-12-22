@@ -41,6 +41,24 @@ struct Alarm: Codable, Identifiable, Equatable {
         }
         return nil
     }
+
+    /// How late an alarm may still ring: the Mac woke up just after it, or something else was
+    /// ringing at the time. Older than this and it's history.
+    static let grace: TimeInterval = 15 * 60
+
+    /// Whether it should ring now. `handled` is when it was last dealt with (rang, was switched
+    /// on, or the app started): anything up to then doesn't count.
+    func isDue(at now: Date, handled: Date) -> Bool {
+        guard enabled else { return false }
+        if let snoozedUntil { return snoozedUntil <= now && now.timeIntervalSince(snoozedUntil) < Self.grace }
+        guard let fire = nextFire(after: max(handled, now.addingTimeInterval(-Self.grace))) else { return false }
+        return fire <= now
+    }
+
+    /// A snooze that ran out while the app was closed or the Mac asleep, too long ago to ring.
+    func hasStaleSnooze(at now: Date) -> Bool {
+        snoozedUntil.map { now.timeIntervalSince($0) >= Self.grace } ?? false
+    }
 }
 
 /// Something ringing right now: an alarm, or a timer that ran out.
@@ -112,18 +130,22 @@ final class ClockCenter: ObservableObject {
     // MARK: Alarms
 
     func addAlarm(hour: Int, minute: Int, label: String, repeatDays: Set<Int>) {
-        alarms.append(Alarm(hour: hour, minute: minute, label: label, repeatDays: repeatDays))
+        let alarm = Alarm(hour: hour, minute: minute, label: label, repeatDays: repeatDays)
+        handled[alarm.id] = Date()
+        alarms.append(alarm)
         alarms.sort { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
     }
 
     func toggle(_ alarm: Alarm) {
         guard let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        handled[alarm.id] = Date()
         alarms[index].enabled.toggle()
         alarms[index].snoozedUntil = nil
     }
 
     func delete(_ alarm: Alarm) {
         alarms.removeAll { $0.id == alarm.id }
+        handled[alarm.id] = nil
     }
 
     var nextAlarm: (alarm: Alarm, date: Date)? {
@@ -135,6 +157,8 @@ final class ClockCenter: ObservableObject {
     // MARK: Ringing
 
     func ring(_ kind: Ringing.Kind) {
+        // Something else takes over the card: finish with the alarm that had it first.
+        settle()
         ringing = Ringing(kind: kind)
         sound?.stop()
         let name = settings.alarmSound
@@ -159,12 +183,17 @@ final class ClockCenter: ObservableObject {
     }
 
     func stopRinging() {
-        guard let ringing else { return }
-        if case .alarm(let alarm) = ringing.kind, let index = alarms.firstIndex(where: { $0.id == alarm.id }) {
-            alarms[index].snoozedUntil = nil
-            if alarms[index].repeatDays.isEmpty { alarms[index].enabled = false }
-        }
+        guard ringing != nil else { return }
+        settle()
         silence()
+    }
+
+    /// The ringing alarm has rung: a one-off one switches itself off.
+    private func settle() {
+        guard case .alarm(let alarm)? = ringing?.kind,
+              let index = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        alarms[index].snoozedUntil = nil
+        if alarms[index].repeatDays.isEmpty { alarms[index].enabled = false }
     }
 
     private func silence() {
@@ -174,31 +203,64 @@ final class ClockCenter: ObservableObject {
         ringing = nil
     }
 
-    private var lastCheckedMinute: Int?
+    /// When each alarm was last dealt with; alarms not in here count from when the app started.
+    private var handled: [UUID: Date] = [:]
+    private let launched = Date()
 
     private func tick() {
-        let now = Date()
-        let calendar = Calendar.current
-        let minuteStamp = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
+        // One at a time. An alarm that comes due meanwhile rings right after this one.
         guard ringing == nil else { return }
-
-        for (index, alarm) in alarms.enumerated() where alarm.enabled {
-            if let snoozedUntil = alarm.snoozedUntil {
-                if snoozedUntil <= now {
-                    alarms[index].snoozedUntil = nil
-                    ring(.alarm(alarms[index]))
-                    return
-                }
-                continue
-            }
-            guard minuteStamp != lastCheckedMinute,
-                  alarm.hour * 60 + alarm.minute == minuteStamp,
-                  alarm.repeatDays.isEmpty || alarm.repeatDays.contains(calendar.component(.weekday, from: now))
-            else { continue }
-            lastCheckedMinute = minuteStamp
-            ring(.alarm(alarm))
-            return
+        let now = Date()
+        for index in alarms.indices where alarms[index].hasStaleSnooze(at: now) {
+            alarms[index].snoozedUntil = nil
+            if alarms[index].repeatDays.isEmpty { alarms[index].enabled = false }
         }
+        guard let index = alarms.firstIndex(where: { $0.isDue(at: now, handled: handled[$0.id] ?? launched) }) else { return }
+        handled[alarms[index].id] = now
+        if alarms[index].snoozedUntil != nil { alarms[index].snoozedUntil = nil }
+        ring(.alarm(alarms[index]))
+    }
+
+    /// `--test-logic`: plays days of clock ticks through the rule.
+    static func selfTest() {
+        let calendar = Calendar.current
+        let midnight = calendar.startOfDay(for: Date())
+        func at(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+            let date = calendar.date(byAdding: .day, value: day, to: midnight)!
+            return calendar.date(bySettingHour: hour, minute: minute, second: second, of: date)!
+        }
+        /// The times it rings between two dates, checked every 20 seconds except while asleep.
+        func rings(_ alarm: Alarm, from start: Date, to end: Date, asleep: ClosedRange<Date>? = nil) -> [Date] {
+            var handled = start, now = start, result: [Date] = []
+            while now < end {
+                now = now.addingTimeInterval(20)
+                if let asleep, asleep.contains(now) { continue }
+                if alarm.isDue(at: now, handled: handled) { result.append(now); handled = now }
+            }
+            return result
+        }
+        func check(_ name: String, _ passed: Bool) { print("\(SelfTest.mark(passed)) alarm: \(name)") }
+        let daily = Alarm(hour: 7, minute: 30, label: "", repeatDays: Set(1...7))
+        let days = rings(daily, from: at(0, 6, 0), to: at(3, 9, 0))
+        check("a daily alarm rings every day (4 of 4)", days.count == 4)
+        check("it rings within its minute", days.allSatisfy { calendar.component(.minute, from: $0) == 30 })
+        let weekday = calendar.component(.weekday, from: at(1, 7, 30))
+        check("a weekly alarm rings only on its day",
+              rings(Alarm(hour: 7, minute: 30, label: "", repeatDays: [weekday]), from: at(0, 6, 0), to: at(6, 9, 0)).count == 1)
+        check("asleep through it, awake 5 minutes later: rings on waking",
+              rings(daily, from: at(0, 6, 0), to: at(0, 9, 0), asleep: at(0, 7, 0)...at(0, 7, 35)).count == 1)
+        check("asleep through it for hours: doesn't ring",
+              rings(daily, from: at(0, 6, 0), to: at(0, 12, 0), asleep: at(0, 7, 0)...at(0, 10, 0)).isEmpty)
+        check("app started just after it: doesn't ring", rings(daily, from: at(0, 7, 31), to: at(0, 9, 0)).isEmpty)
+        var off = daily
+        off.enabled = false
+        check("switched off: doesn't ring", rings(off, from: at(0, 6, 0), to: at(1, 9, 0)).isEmpty)
+        var snoozed = daily
+        snoozed.snoozedUntil = at(0, 7, 40)
+        check("snoozed: due when the snooze ends, not before",
+              !snoozed.isDue(at: at(0, 7, 39), handled: at(0, 7, 30)) && snoozed.isDue(at: at(0, 7, 40), handled: at(0, 7, 30)))
+        check("a snooze from yesterday is dropped",
+              !snoozed.isDue(at: at(1, 6, 0), handled: at(1, 6, 0)) && snoozed.hasStaleSnooze(at: at(1, 6, 0)))
     }
 
     // MARK: Stopwatch

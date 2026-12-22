@@ -32,6 +32,7 @@ final class PomodoroTimer: ObservableObject {
 
     private let settings: AppSettings
     private var ticker: Timer?
+    private var dayObserver: NSObjectProtocol?
     private let defaults: UserDefaults
 
     init(settings: AppSettings, live: Bool = true) {
@@ -40,6 +41,9 @@ final class PomodoroTimer: ObservableObject {
         if defaults.string(forKey: "pomodoro.day") == TaskStore.dayKey(Date()) {
             completedToday = defaults.integer(forKey: "pomodoro.count")
         }
+        guard live else { return }
+        dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil,
+                                                             queue: .main) { [weak self] _ in self?.completedToday = 0 }
     }
 
     var isActive: Bool { endDate != nil || pausedRemaining != nil }

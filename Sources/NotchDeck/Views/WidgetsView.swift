@@ -487,39 +487,66 @@ private struct EventWidget: View {
     }
 }
 
-private struct CountdownWidget: View {
+struct CountdownWidget: View {
     let item: WidgetItem
     @Environment(\.look) private var look
 
     static let presets: [(String, () -> Date?)] = [
-        ("Weekend", { Calendar.current.nextDate(after: Date(), matching: DateComponents(weekday: 7), matchingPolicy: .nextTime) }),
-        ("New Year", { Calendar.current.nextDate(after: Date(), matching: DateComponents(month: 1, day: 1), matchingPolicy: .nextTime) }),
-        ("End of month", {
-            let calendar = Calendar.current
-            return calendar.date(byAdding: DateComponents(month: 1, day: -1),
-                                 to: calendar.dateInterval(of: .month, for: Date())?.start ?? Date())
-        }),
-        ("Diwali 2026", { DateComponents(calendar: .current, year: 2026, month: 11, day: 8).date }),
-        ("Christmas", { Calendar.current.nextDate(after: Date(), matching: DateComponents(month: 12, day: 25), matchingPolicy: .nextTime) }),
+        ("Weekend", { next(DateComponents(weekday: 7)) }),
+        ("New Year", { next(DateComponents(month: 1, day: 1)) }),
+        ("End of month", { Calendar.current.dateInterval(of: .month, for: Date())?.end }),
+        ("Diwali", { diwali(after: Date()) }),
+        ("Christmas", { next(DateComponents(month: 12, day: 25)) }),
     ]
+
+    private static func next(_ parts: DateComponents) -> Date? {
+        Calendar.current.nextDate(after: Date(), matching: parts, matchingPolicy: .nextTime)
+    }
+
+    /// Diwali follows the moon, so its dates are a list.
+    static func diwali(after date: Date) -> Date? {
+        [(2026, 11, 8), (2027, 10, 29), (2028, 10, 17), (2029, 11, 5)]
+            .compactMap { DateComponents(calendar: .current, year: $0.0, month: $0.1, day: $0.2).date }
+            .first { $0 > date }
+    }
+
+    /// The date to count to: the one picked, until the day is over; then a preset moves on to its
+    /// next one instead of standing at zero for good.
+    static func target(_ item: WidgetItem, at now: Date) -> Date? {
+        guard let date = item.date, date < Calendar.current.startOfDay(for: now) else { return item.date }
+        // (Older versions saved Diwali with its year.)
+        let name = item.text.hasPrefix("Diwali") ? "Diwali" : item.text
+        return presets.first { $0.0 == name }?.1() ?? date
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let seconds = max((item.date ?? context.date).timeIntervalSince(context.date), 0)
-            let days = Int(seconds / 86400)
-            let hours = Int(seconds.truncatingRemainder(dividingBy: 86400) / 3600)
+            let (number, unit) = Self.left(until: Self.target(item, at: context.date), at: context.date)
             VStack(alignment: .leading, spacing: 2) {
                 Image(systemName: "hourglass").font(.system(size: 14, weight: .semibold)).foregroundStyle(look.accent)
                 Spacer(minLength: 0)
-                Text(days > 0 ? "\(days)" : "\(hours)")
+                Text(number)
                     .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
-                Text(days > 0 ? (days == 1 ? "day to go" : "days to go") : (hours == 1 ? "hour to go" : "hours to go"))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(unit)
                     .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.6))
-                Text(item.text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(item.text.hasPrefix("Diwali") ? "Diwali" : item.text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
             .padding(13)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    /// ("12", "days to go"), down to minutes on the last stretch, then "Today" and "Done".
+    static func left(until date: Date?, at now: Date) -> (String, String) {
+        guard let date else { return ("—", "no date") }
+        let seconds = date.timeIntervalSince(now)
+        if seconds <= 0 { return Calendar.current.isDate(date, inSameDayAs: now) ? ("Today", "it's here") : ("Done", "it's passed") }
+        func count(_ n: Int, _ unit: String) -> (String, String) { ("\(n)", n == 1 ? "\(unit) to go" : "\(unit)s to go") }
+        if seconds >= 86400 { return count(Int(seconds / 86400), "day") }
+        if seconds >= 3600 { return count(Int(seconds / 3600), "hour") }
+        return count(max(Int((seconds / 60).rounded(.up)), 1), "minute")
     }
 }
 
