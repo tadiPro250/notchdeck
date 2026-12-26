@@ -97,6 +97,18 @@ enum LogicTests {
         check("sharing: the black lingers a second after a call", ScreenShareGuard.linger(after: 600) == 1)
         check("sharing: a blip leaves no longer than it lasted", ScreenShareGuard.linger(after: 0.02) == 0.02)
         let shared = try? JSONSerialization.jsonObject(with: ScreenShareGuard.state(true, pid: 42)) as? [String: Any]
+        func named(_ message: String, user: UInt32 = getuid()) -> Set<String>? {
+            CapturingApps.apps(inLogLine: (try? JSONSerialization.data(withJSONObject: ["eventMessage": message, "userID": user])) ?? Data())
+        }
+        let effect = "com.example.effect", brave = "com.brave.Browser"
+        check("sharing: Control Center's log names the capturing apps",
+              named("Active activity attributions changed to [\"cam:\(brave)\", \"scr:\(effect)\", \"mic:\(brave)\"]") == [effect]
+                && named("Active activity attributions changed to []") == [] && named("Recent activity attributions changed to [\"scr:\(effect)\"]") == nil)
+        check("sharing: another user's Control Center doesn't count", named("Active activity attributions changed to []", user: getuid() + 1) == nil)
+        check("sharing: an ignored app alone isn't a share", CapturingApps.verdict(for: [effect], ignoring: [effect]) == .ignore
+                && CapturingApps.verdict(for: [effect], ignoring: []) == .share)
+        check("sharing: an ignored app next to a call is", CapturingApps.verdict(for: [effect, brave], ignoring: [effect]) == .share
+                && CapturingApps.verdict(for: [brave], ignoring: [effect]) == .share)
         check("sharing: Pitwall can read it", shared?["sharing"] as? Bool == true && shared?["pid"] as? Int == 42)
 
         let photo = WallpaperSwitch.wayBack(from: ["ImageFilePath": "/bin/ls", "Placement": "SizeToFit", "ChangePath": "/bin"])
