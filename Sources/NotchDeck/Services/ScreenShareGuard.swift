@@ -20,6 +20,13 @@ final class ScreenShareGuard {
     private var uncover: DispatchWorkItem?
     private var sharing = false
 
+    /// Some app is capturing the screen. It's a share unless `capturers` says to ignore it.
+    private var capturing = false
+    private let capturers = CapturingApps()
+    private var wait: DispatchWorkItem?
+    /// macOS never named the app: black until all capturing ends.
+    private var unnamed = false
+
     init(privacy: PrivacyMonitor, settings: AppSettings) {
         self.settings = settings
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -28,7 +35,11 @@ final class ScreenShareGuard {
         wallpaper = WallpaperSwitch(folder: folder)
         publish(false) // clears what a crash may have left
         privacy.$screenRecording.removeDuplicates()
-            .sink { [weak self] on in on ? self?.shareBegan() : self?.shareEnded() }
+            .sink { [weak self] on in on ? self?.captureBegan() : self?.captureEnded() }
+            .store(in: &bag)
+        capturers.onChange = { [weak self] in self?.judge() }
+        settings.$blackWhenSharing.removeDuplicates()
+            .sink { [weak self] on in self?.capturers.listen(on) }
             .store(in: &bag)
         settings.$blackWhenSharing.dropFirst().removeDuplicates()
             .sink { [weak self] _ in DispatchQueue.main.async { self?.apply() } }
@@ -53,6 +64,59 @@ final class ScreenShareGuard {
     /// What Pitwall reads. With the process ID it can tell when NotchDeck is gone.
     static func state(_ on: Bool, pid: Int32) -> Data { Data("{\"sharing\":\(on),\"pid\":\(pid)}\n".utf8) }
 
+    private func captureBegan() {
+        capturing = true
+        if capturers.isListening {
+            judge()
+        } else {
+            unnamed = true
+            shareBegan()
+        }
+    }
+
+    private func captureEnded() {
+        capturing = false
+        unnamed = false
+        wait?.cancel()
+        wait = nil
+        capturers.captureEnded()
+        shareEnded()
+    }
+
+    /// Is this capture a share? macOS names the app about a tenth of a second after it starts.
+    private func judge() {
+        guard capturing, !unnamed else { return }
+        switch CapturingApps.verdict(for: capturers.apps) {
+        case .share:
+            wait?.cancel()
+            wait = nil
+            shareBegan()
+        case .ignore where capturers.isFresh:
+            wait?.cancel()
+            wait = nil
+            shareEnded()
+        case .ignore, .unknown:
+            uncover?.cancel() // already black, say between two shared windows: stay so until it's clear
+            uncover = nil
+            guard wait == nil else { return }
+            let work = DispatchWorkItem { [weak self] in self?.waitedLongEnough() }
+            wait = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+    }
+
+    /// No name came. Either the list never changed, because the same app is capturing again, or
+    /// macOS doesn't name this one, and then it counts as a share.
+    private func waitedLongEnough() {
+        wait = nil
+        if CapturingApps.verdict(for: capturers.apps) == .ignore {
+            shareEnded()
+        } else {
+            unnamed = true
+            shareBegan()
+        }
+    }
+
     private func shareBegan() {
         uncover?.cancel()
         uncover = nil
@@ -62,8 +126,9 @@ final class ScreenShareGuard {
     }
 
     private func shareEnded() {
-        guard let began else { return }
+        guard let began, uncover == nil else { return }
         let work = DispatchWorkItem { [weak self] in
+            self?.uncover = nil
             self?.began = nil
             self?.sharing = false
             self?.apply()
@@ -89,6 +154,8 @@ final class ScreenShareGuard {
     }
 
     private func quit() {
+        capturers.onChange = nil
+        capturers.listen(false)
         publish(false)
         wallpaper?.restoreBeforeQuitting()
     }

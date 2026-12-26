@@ -97,6 +97,16 @@ enum LogicTests {
         check("sharing: the black lingers a second after a call", ScreenShareGuard.linger(after: 600) == 1)
         check("sharing: a blip leaves no longer than it lasted", ScreenShareGuard.linger(after: 0.02) == 0.02)
         let shared = try? JSONSerialization.jsonObject(with: ScreenShareGuard.state(true, pid: 42)) as? [String: Any]
+        func named(_ message: String, user: UInt32 = getuid()) -> Set<String>? {
+            CapturingApps.apps(inLogLine: (try? JSONSerialization.data(withJSONObject: ["eventMessage": message, "userID": user])) ?? Data())
+        }
+        let duo = "to.maki.MacDuo", brave = "com.brave.Browser"
+        check("sharing: Control Center's log names the capturing apps",
+              named("Active activity attributions changed to [\"cam:\(brave)\", \"scr:\(duo)\", \"mic:\(brave)\"]") == [duo]
+                && named("Active activity attributions changed to []") == [] && named("Recent activity attributions changed to [\"scr:\(duo)\"]") == nil)
+        check("sharing: another user's Control Center doesn't count", named("Active activity attributions changed to []", user: getuid() + 1) == nil)
+        check("sharing: Mac Duo alone isn't a share", CapturingApps.verdict(for: [duo]) == .ignore)
+        check("sharing: Mac Duo next to a call is", CapturingApps.verdict(for: [duo, brave]) == .share && CapturingApps.verdict(for: [brave]) == .share)
         check("sharing: Pitwall can read it", shared?["sharing"] as? Bool == true && shared?["pid"] as? Int == 42)
 
         let photo = WallpaperSwitch.wayBack(from: ["ImageFilePath": "/bin/ls", "Placement": "SizeToFit", "ChangePath": "/bin"])

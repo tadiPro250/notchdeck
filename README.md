@@ -122,6 +122,11 @@ Screen recordings count too. So does an app that captures the screen all day, su
 Manager (some docks) or a screen-history recorder: with one of those, the desktop would stay black,
 so turn this off.
 
+Mac Duo is the exception. It captures the screen for a moment as the lid closes, and that leaves the
+wallpaper alone, unless another app is capturing too. While Mac Duo is open, NotchDeck reads the app
+names from Control Center's log (this takes an admin account; without one, Mac Duo counts as well).
+That makes the black about a tenth of a second later, or half a second for an app macOS doesn't name.
+
 ## Settings
 
 Open from the gear in the panel, the menu bar icon, or ⌘, in its menu. Panes: General (open on hover
@@ -196,7 +201,7 @@ check (GitHub, only if you set a repository). Nothing else leaves the Mac.
 | Hot key | Carbon `RegisterEventHotKey` (no permission needed) |
 | Lock screen | the window is moved into a SkyLight space at absolute level 400 |
 | Privacy dots | CoreMediaIO / CoreAudio "running somewhere", SkyLight screen-watcher check |
-| Black wallpaper while sharing | SkyLight screen-watcher events (1502 on, 1503 off); HIServices `DesktopPictureSetDisplayForSpace`; state for Pitwall in `~/Library/Application Support/NotchDeck/screen-share.json` |
+| Black wallpaper while sharing | SkyLight screen-watcher events (1502 on, 1503 off); which app it is, from `log stream` on Control Center's `sensor-indicators`; HIServices `DesktopPictureSetDisplayForSpace`; state for Pitwall in `~/Library/Application Support/NotchDeck/screen-share.json` |
 | Focus | `~/Library/DoNotDisturb/DB/*.json` |
 | Downloads | a `DispatchSource` on ~/Downloads plus published `NSProgress` |
 | Clipboard at rest | AES-GCM (CryptoKit), key in the login Keychain |
