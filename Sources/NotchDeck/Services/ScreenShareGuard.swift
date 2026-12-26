@@ -1,0 +1,109 @@
+import AppKit
+import Combine
+
+/// Turns the desktop black while any app shares or records the screen, so the wallpaper stays
+/// private. A plain black window goes over the wallpaper, under the desktop icons; the wallpaper
+/// setting itself is never touched, so there is nothing to put back, even after a crash.
+///
+/// The same on/off goes into `screen-share.json`, where Pitwall (the Brave new tab) reads it to
+/// hide its own wallpaper.
+final class ScreenShareGuard {
+    private let settings: AppSettings
+    private let file: URL
+    private var covers: [NSWindow] = []
+    private var bag = Set<AnyCancellable>()
+
+    /// When the current share began, while there is one.
+    private var began: Date?
+    private var uncover: DispatchWorkItem?
+    private var sharing = false
+
+    init(privacy: PrivacyMonitor, settings: AppSettings) {
+        self.settings = settings
+        file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NotchDeck/screen-share.json")
+        publish(false) // clears what a crash may have left
+        privacy.$screenRecording.removeDuplicates()
+            .sink { [weak self] on in on ? self?.shareBegan() : self?.shareEnded() }
+            .store(in: &bag)
+        settings.$blackWhenSharing.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.apply() } }
+            .store(in: &bag)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.apply() }
+            .store(in: &bag)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.publish(false) }
+            .store(in: &bag)
+    }
+
+    /// How long the black stays once a share is over: a second, so switching from one window to
+    /// another doesn't flash the wallpaper, but no longer than the share itself lasted.
+    static func linger(after duration: TimeInterval) -> TimeInterval { min(max(duration, 0), 1) }
+
+    /// What Pitwall reads. With the process ID it can tell when NotchDeck is gone.
+    static func state(_ on: Bool, pid: Int32) -> Data { Data("{\"sharing\":\(on),\"pid\":\(pid)}\n".utf8) }
+
+    private func shareBegan() {
+        uncover?.cancel()
+        uncover = nil
+        if began == nil { began = Date() }
+        sharing = true
+        apply()
+    }
+
+    private func shareEnded() {
+        guard let began else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.began = nil
+            self?.sharing = false
+            self?.apply()
+        }
+        uncover = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.linger(after: Date().timeIntervalSince(began)), execute: work)
+    }
+
+    private var published: Bool?
+
+    private func apply() {
+        let on = sharing && settings.blackWhenSharing
+        on ? cover() : removeCovers()
+        if on != published { publish(on) }
+    }
+
+    /// One black window per display, on every Space.
+    private func cover() {
+        let screens = NSScreen.screens
+        while covers.count > screens.count { covers.removeLast().orderOut(nil) }
+        while covers.count < screens.count { covers.append(Self.makeCover()) }
+        for (window, screen) in zip(covers, screens) {
+            window.setFrame(screen.frame, display: true)
+            window.orderFrontRegardless()
+        }
+    }
+
+    private func removeCovers() {
+        covers.forEach { $0.orderOut(nil) }
+        covers = []
+    }
+
+    private static func makeCover() -> NSWindow {
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .black
+        window.hasShadow = false
+        window.ignoresMouseEvents = true // clicks still reach the desktop
+        window.animationBehavior = .none
+        window.canHide = false
+        // Over the wallpaper's own windows (up to desktop + 1), under the desktop icons (+ 20).
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 2)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        return window
+    }
+
+    private func publish(_ on: Bool) {
+        published = on
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Self.state(on, pid: getpid()).write(to: file, options: .atomic)
+    }
+}

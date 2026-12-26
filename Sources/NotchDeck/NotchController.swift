@@ -79,6 +79,7 @@ final class NotchHub {
     private(set) var controllers: [NotchController] = []
     private let lockScreen = LockScreenWidget()
     private var desktopCat: DesktopCat?
+    private let shareGuard: ScreenShareGuard
 
     var onOpenSettings: (() -> Void)?
 
@@ -87,6 +88,7 @@ final class NotchHub {
 
     init() {
         services = .live(settings: settings)
+        shareGuard = ScreenShareGuard(privacy: services.privacy, settings: settings)
         rebuildControllers()
         wire()
         lockScreen.attach(services: services)

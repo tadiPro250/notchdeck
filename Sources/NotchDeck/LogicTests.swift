@@ -93,6 +93,12 @@ enum LogicTests {
         check("tray: a dropped web link isn't a file", DropCatcher.files(on: board).isEmpty)
         board.releaseGlobally()
 
+        // Black wallpaper while the screen is shared.
+        check("sharing: the black lingers a second after a call", ScreenShareGuard.linger(after: 600) == 1)
+        check("sharing: a blip leaves no longer than it lasted", ScreenShareGuard.linger(after: 0.02) == 0.02)
+        let shared = try? JSONSerialization.jsonObject(with: ScreenShareGuard.state(true, pid: 42)) as? [String: Any]
+        check("sharing: Pitwall can read it", shared?["sharing"] as? Bool == true && shared?["pid"] as? Int == 42)
+
         // The dog, after its screen shrank under it.
         let stretch = DesktopCat.stretch(of: 0...1400, around: 3000, reach: 140)
         check("dog: off the edge of a smaller screen it stays in range", stretch == 1260...1400)

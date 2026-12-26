@@ -271,6 +271,7 @@ final class AppSettings: ObservableObject {
     @Published var downloadActivity: Bool { didSet { save(downloadActivity, "downloadActivity") } }
     @Published var focusActivity: Bool { didSet { save(focusActivity, "focusActivity") } }
     @Published var privacyIndicators: Bool { didSet { save(privacyIndicators, "privacyIndicators") } }
+    @Published var blackWhenSharing: Bool { didSet { save(blackWhenSharing, "blackWhenSharing") } }
     @Published var accessoryBattery: Bool { didSet { save(accessoryBattery, "accessoryBattery") } }
 
     // Clock
@@ -413,6 +414,7 @@ final class AppSettings: ObservableObject {
         downloadActivity = value("downloadActivity", true)
         focusActivity = value("focusActivity", true)
         privacyIndicators = value("privacyIndicators", true)
+        blackWhenSharing = value("blackWhenSharing", true)
         accessoryBattery = value("accessoryBattery", true)
 
         alarmSound = value("alarmSound", "Hero")
