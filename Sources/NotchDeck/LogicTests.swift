@@ -102,6 +102,13 @@ enum LogicTests {
         let photo = WallpaperSwitch.wayBack(from: ["ImageFilePath": "/bin/ls", "Placement": "SizeToFit", "ChangePath": "/bin"])
         check("wallpaper: a photo comes back as it was",
               photo?["NewImageFilePath"] as? String == "/bin/ls" && photo?["Placement"] as? String == "SizeToFit" && photo?["ChangePath"] as? String == "/bin")
+        let kept: [String: [String: WallpaperSwitch.Look]] = ["built-in": ["1": ["ImageFilePath": "a.jpg"]], "monitor": ["2": ["ImageFilePath": "b.jpg"]]]
+        func stand(_ space: String, _ display: String, _ saved: [String: [String: WallpaperSwitch.Look]]) -> String? {
+            WallpaperSwitch.substitute(for: space, on: display, in: saved)?["ImageFilePath"] as? String
+        }
+        check("wallpaper: a Space from an unplugged monitor gets its own picture", stand("2", "built-in", kept) == "b.jpg")
+        check("wallpaper: a Space made while sharing gets its neighbour's", stand("3", "monitor", kept) == "b.jpg" && stand("3", "new", kept) == "a.jpg")
+        check("wallpaper: with nothing saved, the Mac's default", stand("3", "built-in", [:])?.hasSuffix("DefaultDesktop.heic") == true)
         check("wallpaper: what can't be put back is left alone",
               [[:], ["ImageFilePath": "/gone.jpg"], ["ImageFilePath": "/usr/bin", "Change": "TimeInterval"], ["ImageFilePath": "/usr/bin"],
                ["ImageFilePath": "/System/Library/CoreServices/SystemVersion.plist"]].allSatisfy { WallpaperSwitch.wayBack(from: $0) == nil })

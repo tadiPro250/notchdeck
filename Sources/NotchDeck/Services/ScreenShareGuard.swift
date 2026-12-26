@@ -90,10 +90,7 @@ final class ScreenShareGuard {
 
     private func quit() {
         publish(false)
-        guard let wallpaper else { return }
-        wallpaper.restore()
-        let end = Date().addingTimeInterval(1.5)
-        while wallpaper.isBlack, Date() < end { usleep(50_000) }
+        wallpaper?.restoreBeforeQuitting()
     }
 
     /// One black window per display, on every Space.
@@ -110,7 +107,8 @@ final class ScreenShareGuard {
     /// Once the real wallpaper is on its way back underneath, or when that takes too long.
     private func removeCovers(by end: Date) {
         guard !isOn, !covers.isEmpty else { return }
-        if let wallpaper, wallpaper.isBlack, Date() < end {
+        // After a very short capture, black may not even have landed yet.
+        if let wallpaper, Date() < end, !wallpaper.isBack || Date().timeIntervalSince(wallpaper.turnedBlackAt) < 0.8 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.removeCovers(by: end) }
             return
         }

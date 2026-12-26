@@ -88,7 +88,8 @@ final class PrivacyMonitor: ObservableObject {
             screenWatcher = symbol.map { unsafeBitCast($0, to: WatcherFn.self) }
             // The window server says when the first capture starts (1502) and the last one ends
             // (1503), a few milliseconds before the first frame. Without these, the timer below
-            // still notices. (Unretained: this monitor lives as long as the app.)
+            // still notices. Screenshots and the colour loupe don't count as captures.
+            // (Unretained: this monitor lives as long as the app.)
             if let symbol = dlsym(handle, "SLSRegisterNotifyProc") {
                 let register = unsafeBitCast(symbol, to: RegisterFn.self)
                 let me = Unmanaged.passUnretained(self).toOpaque()

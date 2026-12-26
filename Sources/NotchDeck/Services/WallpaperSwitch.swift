@@ -45,8 +45,11 @@ final class WallpaperSwitch {
            let old = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Look]] { saved = old }
     }
 
-    /// Does any Space still show our black?
-    var isBlack: Bool { targets().contains { isOurs(look(of: $0)) } }
+    /// Every Space shows something other than our black. (One that doesn't answer may still be black.)
+    var isBack: Bool { targets().allSatisfy { target in look(of: target).map { !isOurs($0) } ?? false } }
+
+    /// When black was last asked for. Until it lands, a Space still reports its old picture.
+    private(set) var turnedBlackAt = Date.distantPast
 
     func turnBlack() {
         // A picture may still be on its way back: then what a Space says now is out of date.
@@ -56,7 +59,7 @@ final class WallpaperSwitch {
         guard makeBlackPicture() else { return }
         var change: [Target] = []
         for target in targets() {
-            let now = look(of: target)
+            guard let now = look(of: target) else { continue }
             if !isOurs(now) {
                 guard let back = Self.wayBack(from: now) else { continue } // the cover alone hides it
                 saved[target.displayKey, default: [:]][target.space] = back
@@ -66,6 +69,7 @@ final class WallpaperSwitch {
             }
         }
         guard !change.isEmpty, save() else { return }
+        turnedBlackAt = Date()
         let look: Look = ["ImageFilePath": black.path, "NewImageFilePath": black.path, "Placement": "Crop", "BackgroundColor": [0, 0, 0]]
         change.forEach { set(look, on: $0) }
     }
@@ -74,29 +78,57 @@ final class WallpaperSwitch {
     func restore(tries: Int = 5) {
         check?.cancel()
         check = nil
-        guard !saved.isEmpty else { return }
-        let targets = targets()
-        for target in targets {
-            let now = look(of: target)
-            if let back = saved[target.displayKey]?[target.space] {
-                // Neither our black nor the old picture: you chose a new one meanwhile. Keep it.
-                if !isOurs(now), now["ImageFilePath"] as? String != back["ImageFilePath"] as? String { continue }
-                set(back, on: target)
-            } else if isOurs(now), let first = targets.first(where: { saved[target.displayKey]?[$0.space] != nil }),
-                      let back = saved[target.displayKey]?[first.space] {
-                set(back, on: target) // a Space made while sharing, black from the start
-            }
-        }
+        guard !saved.isEmpty || !isBack else { return }
+        putBack()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.check = nil
-            if self.isBlack, tries > 1 { return self.restore(tries: tries - 1) }
-            // A display that's unplugged keeps its entry until it's back.
-            if !self.isBlack { Set(targets.map(\.displayKey)).forEach { self.saved[$0] = nil } }
-            _ = self.save()
+            // What was saved is let go only once every Space has answered. Failing that it stays on
+            // disk for the next launch, and for a display that's unplugged until it's back.
+            if self.isBack {
+                Set(self.targets().map(\.displayKey)).forEach { self.saved[$0] = nil }
+                _ = self.save()
+            } else if tries > 1 {
+                self.restore(tries: tries - 1)
+            }
         }
         check = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    /// The same when quitting, when nothing scheduled for later would run. The file stays, so the
+    /// next launch checks once more.
+    func restoreBeforeQuitting() {
+        guard !saved.isEmpty else { return }
+        for _ in 0..<4 {
+            putBack()
+            usleep(450_000)
+            if isBack { return }
+        }
+    }
+
+    private func putBack() {
+        for target in targets() {
+            guard let now = look(of: target) else { continue }
+            let own = saved[target.displayKey]?[target.space]
+            if isOurs(now) {
+                if let back = own ?? Self.substitute(for: target.space, on: target.displayKey, in: saved) { set(back, on: target) }
+            } else if let own, now["ImageFilePath"] as? String == own["ImageFilePath"] as? String {
+                set(own, on: target) // black may still be about to land
+            } // else you chose a new one meanwhile: keep it
+        }
+    }
+
+    /// For a black Space with nothing saved under its display: its own picture if it came from
+    /// another display (one unplugged, say). Otherwise it was made while sharing and gets a
+    /// neighbour's, or the Mac's default when there is none.
+    static func substitute(for space: String, on display: String, in saved: [String: [String: Look]]) -> Look? {
+        func first(_ looks: [String: Look]?) -> Look? { looks?.min { $0.key < $1.key }?.value }
+        if let moved = saved.sorted(by: { $0.key < $1.key }).compactMap({ $0.value[space] }).first { return moved }
+        if let neighbour = first(saved[display]) ?? saved.sorted(by: { $0.key < $1.key }).compactMap({ first($0.value) }).first { return neighbour }
+        let usual = "/System/Library/CoreServices/DefaultDesktop.heic"
+        guard FileManager.default.fileExists(atPath: usual) else { return nil }
+        return ["ImageFilePath": usual, "NewImageFilePath": usual, "Placement": "Crop"]
     }
 
     /// What to set to get `look` back, or nil if it wouldn't come back exactly: a folder that
@@ -111,8 +143,9 @@ final class WallpaperSwitch {
         return back
     }
 
-    private func look(of target: Target) -> Look {
-        copyLook(target.display, 0, target.space as CFString)?.takeRetainedValue() as? Look ?? [:]
+    /// nil when macOS doesn't answer; empty for a solid colour.
+    private func look(of target: Target) -> Look? {
+        copyLook(target.display, 0, target.space as CFString)?.takeRetainedValue() as? Look
     }
 
     private func set(_ look: Look, on target: Target) {
