@@ -99,6 +99,13 @@ enum LogicTests {
         let shared = try? JSONSerialization.jsonObject(with: ScreenShareGuard.state(true, pid: 42)) as? [String: Any]
         check("sharing: Pitwall can read it", shared?["sharing"] as? Bool == true && shared?["pid"] as? Int == 42)
 
+        let photo = WallpaperSwitch.wayBack(from: ["ImageFilePath": "/bin/ls", "Placement": "SizeToFit", "ChangePath": "/bin"])
+        check("wallpaper: a photo comes back as it was",
+              photo?["NewImageFilePath"] as? String == "/bin/ls" && photo?["Placement"] as? String == "SizeToFit" && photo?["ChangePath"] as? String == "/bin")
+        check("wallpaper: what can't be put back is left alone",
+              [[:], ["ImageFilePath": "/gone.jpg"], ["ImageFilePath": "/usr/bin", "Change": "TimeInterval"], ["ImageFilePath": "/usr/bin"],
+               ["ImageFilePath": "/System/Library/CoreServices/SystemVersion.plist"]].allSatisfy { WallpaperSwitch.wayBack(from: $0) == nil })
+
         // The dog, after its screen shrank under it.
         let stretch = DesktopCat.stretch(of: 0...1400, around: 3000, reach: 140)
         check("dog: off the edge of a smaller screen it stays in range", stretch == 1260...1400)

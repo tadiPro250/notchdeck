@@ -1,15 +1,17 @@
 import AppKit
 import Combine
 
-/// Turns the desktop black while any app shares or records the screen, so the wallpaper stays
-/// private. A plain black window goes over the wallpaper, under the desktop icons; the wallpaper
-/// setting itself is never touched, so there is nothing to put back, even after a crash.
+/// Turns the wallpaper black while any app shares or records the screen, so it stays private.
+/// macOS takes about a quarter of a second to change the real one (`WallpaperSwitch`), and fades
+/// it, so a plain black window covers it at once, under the desktop icons. The real change matters
+/// where macOS draws the wallpaper itself, such as Mission Control, which no window can cover.
 ///
 /// The same on/off goes into `screen-share.json`, where Pitwall (the Brave new tab) reads it to
 /// hide its own wallpaper.
 final class ScreenShareGuard {
     private let settings: AppSettings
     private let file: URL
+    private let wallpaper: WallpaperSwitch?
     private var covers: [NSWindow] = []
     private var bag = Set<AnyCancellable>()
 
@@ -20,8 +22,10 @@ final class ScreenShareGuard {
 
     init(privacy: PrivacyMonitor, settings: AppSettings) {
         self.settings = settings
-        file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("NotchDeck/screen-share.json")
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NotchDeck")
+        file = folder.appendingPathComponent("screen-share.json")
+        wallpaper = WallpaperSwitch(folder: folder)
         publish(false) // clears what a crash may have left
         privacy.$screenRecording.removeDuplicates()
             .sink { [weak self] on in on ? self?.shareBegan() : self?.shareEnded() }
@@ -32,9 +36,14 @@ final class ScreenShareGuard {
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.apply() }
             .store(in: &bag)
-        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak self] _ in self?.publish(false) }
+        // A Space made while sharing needs its wallpaper changed too.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .sink { [weak self] _ in if let self, self.isOn { self.wallpaper?.turnBlack() } }
             .store(in: &bag)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.quit() }
+            .store(in: &bag)
+        if !sharing { wallpaper?.restore() } // the same, for the wallpaper
     }
 
     /// How long the black stays once a share is over: a second, so switching from one window to
@@ -63,12 +72,28 @@ final class ScreenShareGuard {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.linger(after: Date().timeIntervalSince(began)), execute: work)
     }
 
+    /// What the file says; nil when it couldn't be written.
     private var published: Bool?
 
+    private var isOn: Bool { sharing && settings.blackWhenSharing }
+
     private func apply() {
-        let on = sharing && settings.blackWhenSharing
-        on ? cover() : removeCovers()
-        if on != published { publish(on) }
+        if isOn {
+            cover()
+            wallpaper?.turnBlack()
+        } else {
+            wallpaper?.restore()
+            removeCovers(by: Date().addingTimeInterval(2))
+        }
+        if isOn != published { publish(isOn) }
+    }
+
+    private func quit() {
+        publish(false)
+        guard let wallpaper else { return }
+        wallpaper.restore()
+        let end = Date().addingTimeInterval(1.5)
+        while wallpaper.isBlack, Date() < end { usleep(50_000) }
     }
 
     /// One black window per display, on every Space.
@@ -82,7 +107,13 @@ final class ScreenShareGuard {
         }
     }
 
-    private func removeCovers() {
+    /// Once the real wallpaper is on its way back underneath, or when that takes too long.
+    private func removeCovers(by end: Date) {
+        guard !isOn, !covers.isEmpty else { return }
+        if let wallpaper, wallpaper.isBlack, Date() < end {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.removeCovers(by: end) }
+            return
+        }
         covers.forEach { $0.orderOut(nil) }
         covers = []
     }
@@ -102,8 +133,14 @@ final class ScreenShareGuard {
     }
 
     private func publish(_ on: Bool) {
-        published = on
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Self.state(on, pid: getpid()).write(to: file, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Self.state(on, pid: getpid()).write(to: file, options: .atomic)
+            published = on
+        } catch {
+            // Pitwall would keep the wrong answer for the whole share (a full disk, say): try again.
+            published = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.apply() }
+        }
     }
 }

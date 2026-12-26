@@ -1028,7 +1028,7 @@ private struct ActivitiesPane: View {
                       isOn: $settings.privacyIndicators)
             Divider()
             ToggleRow(title: "Black wallpaper while sharing",
-                      detail: "The desktop goes black while any app shares or records the screen, and Pitwall's wallpaper in Brave with it. Your wallpaper comes back when it ends.",
+                      detail: "Your wallpaper turns black while any app shares or records the screen, and Pitwall's in Brave with it. It comes back when that ends.",
                       isOn: $settings.blackWhenSharing)
         }
     }
