@@ -75,6 +75,8 @@ final class PrivacyMonitor: ObservableObject {
 
     private var timer: Timer?
     private typealias WatcherFn = @convention(c) () -> Bool
+    private typealias EventFn = @convention(c) (UInt32, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> Void
+    private typealias RegisterFn = @convention(c) (EventFn, UInt32, UnsafeMutableRawPointer?) -> Int32
     private var screenWatcher: WatcherFn?
 
     var anyActive: Bool { cameraInUse || microphoneInUse || screenRecording }
@@ -84,6 +86,21 @@ final class PrivacyMonitor: ObservableObject {
         if let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) {
             let symbol = dlsym(handle, "SLSIsScreenWatcherPresent") ?? dlsym(handle, "CGSIsScreenWatcherPresent")
             screenWatcher = symbol.map { unsafeBitCast($0, to: WatcherFn.self) }
+            // The window server says when the first capture starts (1502) and the last one ends
+            // (1503), a few milliseconds before the first frame. Without these, the timer below
+            // still notices. Screenshots and the colour loupe don't count as captures.
+            // (Unretained: this monitor lives as long as the app.)
+            if let symbol = dlsym(handle, "SLSRegisterNotifyProc") {
+                let register = unsafeBitCast(symbol, to: RegisterFn.self)
+                let me = Unmanaged.passUnretained(self).toOpaque()
+                for event: UInt32 in [1502, 1503] {
+                    _ = register({ _, _, _, context in
+                        guard let context else { return }
+                        let monitor = Unmanaged<PrivacyMonitor>.fromOpaque(context).takeUnretainedValue()
+                        if Thread.isMainThread { monitor.sampleScreen() } else { DispatchQueue.main.async { monitor.sampleScreen() } }
+                    }, event, me)
+                }
+            }
         }
         sample()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
@@ -98,9 +115,13 @@ final class PrivacyMonitor: ObservableObject {
     private func sample() {
         let camera = Self.cameraRunning()
         let microphone = Self.microphoneRunning()
-        let screen = screenWatcher?() ?? false
         if camera != cameraInUse { cameraInUse = camera }
         if microphone != microphoneInUse { microphoneInUse = microphone }
+        sampleScreen()
+    }
+
+    private func sampleScreen() {
+        let screen = screenWatcher?() ?? false
         if screen != screenRecording { screenRecording = screen }
     }
 

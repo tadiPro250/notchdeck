@@ -106,6 +106,22 @@ In order of priority:
 7. **Music**: artwork and a visualiser (bars, wave or dots).
 8. **Privacy dots**: green camera, orange microphone, purple screen recording, red muted mic.
 
+## Black wallpaper while sharing
+
+While any app shares or records the screen, the wallpaper turns black on every display and Space, and
+comes back about a second after it ends. A black window covers it at once, under the icons, while
+macOS changes the real one. Pitwall (my Brave new tab) hides its own wallpaper at the same time. Turn
+it off in Settings → Live Activities.
+
+The old wallpaper is saved first and put back even if NotchDeck quits or crashes (then the next time
+it opens). Only a picture of your own can be put back exactly, so rotating folders, solid colours,
+aerials and Apple's dynamic pictures are never changed, just covered; Mission Control may still show
+those.
+
+Screen recordings count too. So does an app that captures the screen all day, such as DisplayLink
+Manager (some docks) or a screen-history recorder: with one of those, the desktop would stay black,
+so turn this off.
+
 ## Settings
 
 Open from the gear in the panel, the menu bar icon, or ⌘, in its menu. Panes: General (open on hover
@@ -180,6 +196,7 @@ check (GitHub, only if you set a repository). Nothing else leaves the Mac.
 | Hot key | Carbon `RegisterEventHotKey` (no permission needed) |
 | Lock screen | the window is moved into a SkyLight space at absolute level 400 |
 | Privacy dots | CoreMediaIO / CoreAudio "running somewhere", SkyLight screen-watcher check |
+| Black wallpaper while sharing | SkyLight screen-watcher events (1502 on, 1503 off); HIServices `DesktopPictureSetDisplayForSpace`; state for Pitwall in `~/Library/Application Support/NotchDeck/screen-share.json` |
 | Focus | `~/Library/DoNotDisturb/DB/*.json` |
 | Downloads | a `DispatchSource` on ~/Downloads plus published `NSProgress` |
 | Clipboard at rest | AES-GCM (CryptoKit), key in the login Keychain |

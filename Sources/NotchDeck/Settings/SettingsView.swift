@@ -1026,6 +1026,10 @@ private struct ActivitiesPane: View {
             Divider()
             ToggleRow(title: "Privacy dots", detail: "Green: camera in use. Orange: microphone. Purple: screen recording. Red: your mic is muted.",
                       isOn: $settings.privacyIndicators)
+            Divider()
+            ToggleRow(title: "Black wallpaper while sharing",
+                      detail: "Your wallpaper turns black while any app shares or records the screen, and Pitwall's in Brave with it. It comes back when that ends.",
+                      isOn: $settings.blackWhenSharing)
         }
     }
 }
