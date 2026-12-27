@@ -78,6 +78,8 @@ final class PrivacyMonitor: ObservableObject {
     private typealias EventFn = @convention(c) (UInt32, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> Void
     private typealias RegisterFn = @convention(c) (EventFn, UInt32, UnsafeMutableRawPointer?) -> Int32
     private var screenWatcher: WatcherFn?
+    private var hearsCaptureEvents = false
+    private var screenTimer: Timer?
 
     var anyActive: Bool { cameraInUse || microphoneInUse || screenRecording }
 
@@ -93,14 +95,25 @@ final class PrivacyMonitor: ObservableObject {
             if let symbol = dlsym(handle, "SLSRegisterNotifyProc") {
                 let register = unsafeBitCast(symbol, to: RegisterFn.self)
                 let me = Unmanaged.passUnretained(self).toOpaque()
+                var registered = 0
                 for event: UInt32 in [1502, 1503] {
-                    _ = register({ _, _, _, context in
+                    let error = register({ _, _, _, context in
                         guard let context else { return }
                         let monitor = Unmanaged<PrivacyMonitor>.fromOpaque(context).takeUnretainedValue()
                         if Thread.isMainThread { monitor.sampleScreen() } else { DispatchQueue.main.async { monitor.sampleScreen() } }
                     }, event, me)
+                    if error == 0 { registered += 1 }
                 }
+                hearsCaptureEvents = registered == 2
             }
+        }
+        if screenWatcher == nil {
+            NSLog("NotchDeck: this Mac doesn't say when the screen is captured, so the purple dot and the black wallpaper while sharing are off")
+        } else if !hearsCaptureEvents {
+            // The window server won't tell us when a capture starts: ask it four times a second instead
+            // of every two, so the wallpaper shows for a quarter of a second at most.
+            NSLog("NotchDeck: no capture events from the window server, checking for screen captures every 0.25 s")
+            screenTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.sampleScreen() }
         }
         sample()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }

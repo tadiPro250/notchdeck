@@ -27,6 +27,9 @@ final class ScreenShareGuard {
     private var wait: DispatchWorkItem?
     /// macOS never named the app: black until all capturing ends.
     private var unnamed = false
+    /// The capture began while Control Center wasn't being read (at launch, or with the setting
+    /// off): black until a list written after it began says otherwise.
+    private var blind = false
 
     init(privacy: PrivacyMonitor, settings: AppSettings) {
         self.settings = settings
@@ -71,7 +74,7 @@ final class ScreenShareGuard {
         if capturers.isListening {
             judge()
         } else {
-            unnamed = true
+            blind = true
             shareBegan()
         }
     }
@@ -79,6 +82,7 @@ final class ScreenShareGuard {
     private func captureEnded() {
         capturing = false
         unnamed = false
+        blind = false
         wait?.cancel()
         wait = nil
         capturers.captureEnded()
@@ -88,6 +92,10 @@ final class ScreenShareGuard {
     /// Is this capture a share? macOS names the app about a tenth of a second after it starts.
     private func judge() {
         guard capturing, !unnamed else { return }
+        if blind {
+            guard capturers.changedAt > captureStart else { return }
+            blind = false
+        }
         switch capturers.verdict {
         case .share:
             wait?.cancel()
