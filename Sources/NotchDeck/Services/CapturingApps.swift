@@ -17,8 +17,9 @@ final class CapturingApps {
     private(set) var apps: Set<String> = []
     /// Has it changed since the last capture ended? If not, it may be about that one.
     private(set) var isFresh = false
-    /// When Control Center last wrote a list.
-    private(set) var changedAt = Date.distantPast
+    /// How many lists Control Center has written. A count, not a time, so a clock change can't
+    /// make a new list look older than the capture it's about.
+    private(set) var changes = 0
     var onChange: (() -> Void)?
     var isListening: Bool { stream != nil }
 
@@ -129,7 +130,7 @@ final class CapturingApps {
         guard new != apps || !isFresh else { return }
         apps = new
         isFresh = true
-        changedAt = Date()
+        changes += 1
         onChange?()
     }
 }

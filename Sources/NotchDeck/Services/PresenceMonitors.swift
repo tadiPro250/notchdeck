@@ -113,7 +113,10 @@ final class PrivacyMonitor: ObservableObject {
             // The window server won't tell us when a capture starts: ask it four times a second instead
             // of every two, so the wallpaper shows for a quarter of a second at most.
             NSLog("NotchDeck: no capture events from the window server, checking for screen captures every 0.25 s")
-            screenTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.sampleScreen() }
+            // In the common modes, so it keeps ticking while a menu is open or a window is dragged.
+            let poll = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.sampleScreen() }
+            RunLoop.main.add(poll, forMode: .common)
+            screenTimer = poll
         }
         sample()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
