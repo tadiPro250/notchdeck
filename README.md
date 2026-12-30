@@ -122,12 +122,15 @@ Screen recordings count too. So does an app that captures the screen all day, su
 Manager (some docks) or a screen-history recorder: with one of those, the desktop would stay black,
 so turn this off.
 
-An app that captures the screen for itself, for a visual effect say, can be left out. Give its
-bundle ID, then open NotchDeck again:
+An app that captures the screen for itself, for a visual effect say, can be left out. Add its
+bundle ID, one app per command, then open NotchDeck again:
 
 ```sh
-defaults write com.premprateek.notchdeck ignoredCapturers -array com.example.app
+defaults write com.premprateek.notchdeck ignoredCapturers -array-add com.example.app
 ```
+
+`defaults read com.premprateek.notchdeck ignoredCapturers` shows the list, and
+`defaults delete com.premprateek.notchdeck ignoredCapturers` empties it.
 
 Its captures then leave the wallpaper alone, unless another app is capturing too. While that app is
 open, NotchDeck reads the app names from Control Center's log (this takes an admin account; without
